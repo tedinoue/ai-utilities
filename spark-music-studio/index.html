@@ -282,6 +282,28 @@
         <button class="icon-btn" onclick="clearScoreLock()" title="Detach score">×</button>
       </div>
     </div>
+    <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:9px 11px;display:flex;flex-direction:column;gap:8px" id="clipBox">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <div>
+          <span style="font-size:13px;color:var(--text)">🎧 Audio Clip (Extend / Remix)</span>
+          <small id="clipInfo" style="display:block;font-size:11px;color:var(--dim)">Upload a 10–60s MP3/WAV to extend or re-render</small>
+        </div>
+        <div style="display:flex;gap:5px;align-items:center">
+          <input type="file" id="clipFile" accept="audio/*" style="display:none" onchange="uploadClip(this)">
+          <button class="icon-btn" id="clipUploadBtn" onclick="document.getElementById('clipFile').click()">Upload</button>
+          <button class="icon-btn" id="clipClearBtn" style="display:none" onclick="clearClip()" title="Detach audio clip">×</button>
+        </div>
+      </div>
+      <div id="clipControls" style="display:none;gap:8px;grid-template-columns:1fr 90px">
+        <select id="clipMode" onchange="document.getElementById('clipAtWrap').style.display=(this.value==='extend'?'block':'none')">
+          <option value="extend">Extend from clip</option>
+          <option value="rerender">Re-render / Remix clip</option>
+        </select>
+        <div id="clipAtWrap">
+          <input type="number" id="clipAt" placeholder="At (s)" min="2" step="1" title="Cut point in seconds (keeps clip up to here)">
+        </div>
+      </div>
+    </div>
     <div class="toggle-row">
       <div>
         <span>ABC Musical Score Planning</span>
@@ -552,10 +574,70 @@ document.getElementById('pSeek').oninput = (e) => {
 document.getElementById('pVol').oninput = (e) => { audio.volume = parseFloat(e.target.value); };
 
 let scoreFromId = '';
+let activeClipId = '';
+let activeClipDur = 0;
 
 function clearScoreLock() {
   scoreFromId = '';
   document.getElementById('keepMelodyBox').style.display = 'none';
+}
+
+function clearClip() {
+  activeClipId = '';
+  activeClipDur = 0;
+  document.getElementById('clipFile').value = '';
+  document.getElementById('clipInfo').textContent = 'Upload a 10–60s MP3/WAV to extend or re-render';
+  document.getElementById('clipControls').style.display = 'none';
+  document.getElementById('clipClearBtn').style.display = 'none';
+  document.getElementById('clipBox').style.borderColor = 'var(--border)';
+}
+
+function attachClip(clipId, name, durSec) {
+  clearScoreLock();
+  activeClipId = clipId;
+  activeClipDur = durSec || 0;
+  document.getElementById('clipInfo').textContent = name + ' (' + fmt(durSec) + ')';
+  document.getElementById('clipControls').style.display = 'grid';
+  document.getElementById('clipClearBtn').style.display = 'inline-block';
+  document.getElementById('clipBox').style.borderColor = 'rgba(255,77,121,0.55)';
+  document.getElementById('clipMode').value = 'extend';
+  document.getElementById('clipAtWrap').style.display = 'block';
+  document.getElementById('clipAt').value = Math.max(2, Math.floor(durSec));
+}
+
+async function uploadClip(input) {
+  const f = input.files && input.files[0];
+  if (!f) return;
+  const btn = document.getElementById('clipUploadBtn');
+  btn.disabled = true;
+  btn.textContent = 'Uploading...';
+  try {
+    const fd = new FormData();
+    fd.append('file', f);
+    const res = await fetch('/api/upload-clip', { method: 'POST', body: fd });
+    const d = await res.json();
+    if (!res.ok) { alert(d.error || 'Upload failed'); return; }
+    attachClip(d.clip_id, d.name || f.name, d.duration_sec);
+    if (!document.getElementById('title').value.trim()) {
+      document.getElementById('title').value = (d.name || 'Clip').replace(/\.[^.]+$/, '') + ' (Extended)';
+    }
+  } catch (e) {
+    alert('Upload error: ' + e);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Upload';
+  }
+}
+
+function extendTrack(id, ev) {
+  if (ev) ev.stopPropagation();
+  const t = tracks.find(x => x.id === id);
+  if (!t) return;
+  document.getElementById('title').value = t.title + ' (Extended)';
+  document.getElementById('style').value = t.style || '';
+  document.getElementById('lyrics').value = t.lyrics || '';
+  attachClip(t.id, t.title, t.duration_sec);
+  document.getElementById('style').focus();
 }
 
 function resetCreateForm() {
@@ -566,6 +648,7 @@ function resetCreateForm() {
   document.getElementById('duration').value = '';
   document.getElementById('abc').checked = true;
   clearScoreLock();
+  clearClip();
   document.getElementById('title').focus();
 }
 
@@ -670,6 +753,7 @@ function renderTracks() {
         <div>${fmt(t.duration_sec)} · ${t.size_mb.toFixed(1)} MB</div>
         <div class="track-actions">
           <button class="icon-btn" onclick="reuseTrack('${esc(t.id)}', event)">Remix</button>
+          <button class="icon-btn" onclick="extendTrack('${esc(t.id)}', event)" title="Extend or re-render from this audio">Extend</button>
           <button class="icon-btn" onclick="exportVideo('${esc(t.id)}', this, event)">${t.video_url ? 'MP4 ↓' : 'Video 🎬'}</button>
           <a class="icon-btn" href="${esc(t.audio_url)}" download="${esc(t.id)}.wav" onclick="event.stopPropagation()">WAV ↓</a>
           <button class="icon-btn" onclick="deleteTrack('${esc(t.id)}', event)" title="Delete song from library" aria-label="Delete song">🗑</button>
@@ -697,7 +781,9 @@ async function createSong() {
     const dur = parseFloat(document.getElementById('duration').value) || 0;
     const seed = parseInt(document.getElementById('seed').value, 10) || 0;
     const eng = document.getElementById('engine').value || 'ace';
-    const useScore = eng === 'ace' && scoreFromId && document.getElementById('keepMelody').checked ? scoreFromId : '';
+    const useScore = eng === 'ace' && !activeClipId && scoreFromId && document.getElementById('keepMelody').checked ? scoreFromId : '';
+    const clipMode = eng === 'ace' && activeClipId ? document.getElementById('clipMode').value : '';
+    const clipAt = clipMode === 'extend' ? (parseFloat(document.getElementById('clipAt').value) || 0) : 0;
     const res = await fetch('/api/generate', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
@@ -708,6 +794,9 @@ async function createSong() {
         lyrics: document.getElementById('lyrics').value,
         abc: document.getElementById('abc').checked,
         score_from: useScore,
+        clip_id: eng === 'ace' ? activeClipId : '',
+        clip_mode: clipMode,
+        clip_at: clipAt,
         duration: dur,
         seed
       })

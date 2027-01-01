@@ -58,6 +58,9 @@ type Job struct {
 	Lyrics    string   `json:"lyrics"`
 	ABC       bool     `json:"abc"`
 	ScoreFrom string   `json:"score_from,omitempty"`
+	ClipID    string   `json:"clip_id,omitempty"`
+	ClipMode  string   `json:"clip_mode,omitempty"` // extend | rerender
+	ClipAt    float64  `json:"clip_at,omitempty"`
 	Seed      int      `json:"seed"`
 	Duration  float64  `json:"duration"`
 	Status    string   `json:"status"` // queued | running | done | error
@@ -225,29 +228,72 @@ func (s *Studio) runJob(job *Job) {
 	outDir := filepath.Join(s.cfg.MusicDir, folder)
 	_ = os.MkdirAll(outDir, 0o755)
 
-	args := []string{
-		"-m", "acemusic.generate",
-		"--backend", "pytorch",
-		"--lm-backend", s.cfg.AceLMBackend,
-		"--target", filepath.Join(s.cfg.AceModels, s.cfg.AceLMSubdir),
-		"--dit", filepath.Join(s.cfg.AceModels, "dit"),
-		"--decoder", filepath.Join(s.cfg.AceModels, "decoder"),
-		"--out", outDir,
-		"--caption", job.Style,
-		"--lyrics", job.Lyrics,
-	}
-	if s.cfg.AceBits != "" && s.cfg.AceBits != "0" {
-		args = append(args, "--bits", s.cfg.AceBits)
-	}
-	if job.ScoreFrom != "" {
-		scorePath := filepath.Join(s.cfg.MusicDir, job.ScoreFrom, "score.abc")
-		if _, err := os.Stat(scorePath); err == nil {
-			args = append(args, "--score", scorePath)
+	var args []string
+	if job.ClipID != "" {
+		clipPath := filepath.Join(s.cfg.MusicDir, "_clips", job.ClipID+".wav")
+		if _, err := os.Stat(clipPath); err != nil {
+			alt := filepath.Join(s.cfg.MusicDir, job.ClipID, "song.wav")
+			if _, err2 := os.Stat(alt); err2 == nil {
+				clipPath = alt
+			} else {
+				s.failJob(job, "audio clip not found: "+job.ClipID)
+				return
+			}
+		}
+		clipScript := s.resolveScript("clip_remix.py")
+		if clipScript == "" {
+			s.failJob(job, "clip_remix.py not found next to binary or in --scripts-dir")
+			return
+		}
+		mode := job.ClipMode
+		if mode != "rerender" {
+			mode = "extend"
+		}
+		args = []string{
+			clipScript,
+			"--backend", "pytorch",
+			"--lm-backend", s.cfg.AceLMBackend,
+			"--models", s.cfg.AceModels,
+			"--target", filepath.Join(s.cfg.AceModels, s.cfg.AceLMSubdir),
+			"--dit", filepath.Join(s.cfg.AceModels, "dit"),
+			"--decoder", filepath.Join(s.cfg.AceModels, "decoder"),
+			"--audio", clipPath,
+			"--mode", mode,
+			"--out", outDir,
+			"--caption", job.Style,
+			"--lyrics", job.Lyrics,
+		}
+		if s.cfg.AceBits != "" && s.cfg.AceBits != "0" {
+			args = append(args, "--bits", s.cfg.AceBits)
+		}
+		if mode == "extend" && job.ClipAt > 0 {
+			args = append(args, "--at", fmt.Sprintf("%.2f", job.ClipAt))
+		}
+	} else {
+		args = []string{
+			"-m", "acemusic.generate",
+			"--backend", "pytorch",
+			"--lm-backend", s.cfg.AceLMBackend,
+			"--target", filepath.Join(s.cfg.AceModels, s.cfg.AceLMSubdir),
+			"--dit", filepath.Join(s.cfg.AceModels, "dit"),
+			"--decoder", filepath.Join(s.cfg.AceModels, "decoder"),
+			"--out", outDir,
+			"--caption", job.Style,
+			"--lyrics", job.Lyrics,
+		}
+		if s.cfg.AceBits != "" && s.cfg.AceBits != "0" {
+			args = append(args, "--bits", s.cfg.AceBits)
+		}
+		if job.ScoreFrom != "" {
+			scorePath := filepath.Join(s.cfg.MusicDir, job.ScoreFrom, "score.abc")
+			if _, err := os.Stat(scorePath); err == nil {
+				args = append(args, "--score", scorePath)
+			} else if job.ABC {
+				args = append(args, "--abc")
+			}
 		} else if job.ABC {
 			args = append(args, "--abc")
 		}
-	} else if job.ABC {
-		args = append(args, "--abc")
 	}
 	if job.Seed > 0 {
 		args = append(args, "--seed", fmt.Sprintf("%d", job.Seed))
@@ -283,6 +329,12 @@ func (s *Studio) runJob(job *Job) {
 		s.mu.Lock()
 		job.ElapsedS = time.Since(job.started).Seconds()
 		switch {
+		case strings.Contains(line, "Encoding audio clip"):
+			job.Stage = "Encoding audio clip (MS2 + tokenizer)..."
+		case strings.Contains(line, "Extending song"):
+			job.Stage = line
+		case strings.Contains(line, "Re-rendering audio"):
+			job.Stage = "Re-rendering audio from clip tokens..."
 		case strings.Contains(line, "stage plan:"):
 			job.Stage = "Planning song structure..."
 		case strings.Contains(line, "stage abc:") || strings.Contains(line, "| abc:"):
@@ -307,24 +359,26 @@ func (s *Studio) runJob(job *Job) {
 		return
 	}
 
-	matches, _ := filepath.Glob(filepath.Join(outDir, "*", "music.wav"))
-	if len(matches) == 0 {
-		s.failJob(job, "no music.wav produced")
-		return
-	}
-	sort.Strings(matches)
-	srcWav := matches[len(matches)-1]
 	dstWav := filepath.Join(outDir, "song.wav")
-	if b, err := os.ReadFile(srcWav); err == nil {
-		_ = os.WriteFile(dstWav, b, 0o644)
-	}
-
-	if job.ScoreFrom != "" {
-		if sb, err := os.ReadFile(filepath.Join(s.cfg.MusicDir, job.ScoreFrom, "score.abc")); err == nil {
-			_ = os.WriteFile(filepath.Join(outDir, "score.abc"), sb, 0o644)
+	if _, err := os.Stat(dstWav); err != nil {
+		matches, _ := filepath.Glob(filepath.Join(outDir, "*", "music.wav"))
+		if len(matches) == 0 {
+			s.failJob(job, "no music.wav produced")
+			return
 		}
-	} else {
-		extractABCScore(filepath.Join(filepath.Dir(srcWav), "events.jsonl"), filepath.Join(outDir, "score.abc"))
+		sort.Strings(matches)
+		srcWav := matches[len(matches)-1]
+		if b, err := os.ReadFile(srcWav); err == nil {
+			_ = os.WriteFile(dstWav, b, 0o644)
+		}
+
+		if job.ScoreFrom != "" {
+			if sb, err := os.ReadFile(filepath.Join(s.cfg.MusicDir, job.ScoreFrom, "score.abc")); err == nil {
+				_ = os.WriteFile(filepath.Join(outDir, "score.abc"), sb, 0o644)
+			}
+		} else {
+			extractABCScore(filepath.Join(filepath.Dir(srcWav), "events.jsonl"), filepath.Join(outDir, "score.abc"))
+		}
 	}
 
 	dur, sz := wavDuration(dstWav)
@@ -525,7 +579,7 @@ func (s *Studio) listTracks() []TrackMeta {
 	}
 	var items []item
 	for _, e := range ents {
-		if !e.IsDir() {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), "_") {
 			continue
 		}
 		id := e.Name()
@@ -753,6 +807,48 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"jobs": cp})
+	case p == "/api/upload-clip" && r.Method == http.MethodPost:
+		if err := r.ParseMultipartForm(64 << 20); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid multipart upload"})
+			return
+		}
+		file, hdr, err := r.FormFile("file")
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing 'file' field"})
+			return
+		}
+		defer file.Close()
+		clipsDir := filepath.Join(s.cfg.MusicDir, "_clips")
+		_ = os.MkdirAll(clipsDir, 0o755)
+		var rb [6]byte
+		_, _ = rand.Read(rb[:])
+		clipID := "clip_" + hex.EncodeToString(rb[:])
+		rawPath := filepath.Join(clipsDir, clipID+".upload")
+		outWav := filepath.Join(clipsDir, clipID+".wav")
+		dst, err := os.Create(rawPath)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		_, copyErr := io.Copy(dst, io.LimitReader(file, 64<<20))
+		dst.Close()
+		defer os.Remove(rawPath)
+		if copyErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": copyErr.Error()})
+			return
+		}
+		out, err := exec.Command("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", rawPath, "-ac", "2", "-ar", "48000", outWav).CombinedOutput()
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("audio decode failed: %v: %s", err, strings.TrimSpace(string(out)))})
+			return
+		}
+		dur, _ := wavDuration(outWav)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"clip_id":      clipID,
+			"name":         hdr.Filename,
+			"duration_sec": dur,
+		})
 	case p == "/api/generate" && r.Method == http.MethodPost:
 		var req struct {
 			Title     string  `json:"title"`
@@ -761,6 +857,9 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Lyrics    string  `json:"lyrics"`
 			ABC       bool    `json:"abc"`
 			ScoreFrom string  `json:"score_from"`
+			ClipID    string  `json:"clip_id"`
+			ClipMode  string  `json:"clip_mode"`
+			ClipAt    float64 `json:"clip_at"`
 			Seed      int     `json:"seed"`
 			Duration  float64 `json:"duration"`
 		}
@@ -789,6 +888,11 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid score_from"})
 			return
 		}
+		req.ClipID = strings.TrimSpace(req.ClipID)
+		if req.ClipID != "" && (strings.Contains(req.ClipID, "..") || strings.ContainsAny(req.ClipID, "/\\")) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid clip_id"})
+			return
+		}
 		if strings.TrimSpace(req.Title) == "" {
 			req.Title = "Untitled Track"
 		}
@@ -802,6 +906,9 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Lyrics:    req.Lyrics,
 			ABC:       req.ABC,
 			ScoreFrom: req.ScoreFrom,
+			ClipID:    req.ClipID,
+			ClipMode:  strings.TrimSpace(req.ClipMode),
+			ClipAt:    req.ClipAt,
 			Seed:      req.Seed,
 			Duration:  req.Duration,
 			Status:    "queued",
