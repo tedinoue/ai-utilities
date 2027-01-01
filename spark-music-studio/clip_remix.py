@@ -170,13 +170,13 @@ def main():
     # 4. Fork (extend) or rerender (audio-to-audio remix)
     if args.mode == "extend":
         cut_sec = clip_sec if args.at is None or args.at <= 0 or args.at > clip_sec else float(args.at)
-        overrides = None
-        if args.duration and args.duration > cut_sec + 2.0:
-            overrides = {"duration": float(args.duration)}
-        elif args.duration and args.duration <= cut_sec + 2.0:
-            # Ensure target duration always extends past the clip
-            overrides = {"duration": float(cut_sec + 30.0)}
-        print(f"Extending song from {cut_sec:.1f}s...", flush=True)
+        if args.duration and args.duration > cut_sec + 5.0:
+            target_dur = min(600.0, float(args.duration))
+        else:
+            # Default: extend by at least +60s past the cut point so Auto actually extends the song!
+            target_dur = min(600.0, max(cut_sec + 60.0, 90.0))
+        overrides = {"duration": target_dur}
+        print(f"Extending song from {cut_sec:.1f}s to ~{target_dur:.0f}s...", flush=True)
         branch = source.fork(out_dir, seed, cut_sec, overrides=overrides)
     else:
         print("Re-rendering audio from clip tokens...", flush=True)

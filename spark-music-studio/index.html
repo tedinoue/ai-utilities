@@ -296,8 +296,8 @@
       </div>
       <div id="clipControls" style="display:none;gap:8px;grid-template-columns:1fr 90px">
         <select id="clipMode" onchange="document.getElementById('clipAtWrap').style.display=(this.value==='extend'?'block':'none')">
-          <option value="extend">Extend from clip</option>
-          <option value="rerender">Re-render / Remix clip</option>
+          <option value="extend">Extend into longer song (+60s / Duration)</option>
+          <option value="rerender">Re-render clip (same length, subtle restyle)</option>
         </select>
         <div id="clipAtWrap">
           <input type="number" id="clipAt" placeholder="At (s)" min="2" step="1" title="Cut point in seconds (keeps clip up to here)">
