@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 //go:embed index.html
@@ -1016,6 +1017,27 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		req.Style = strings.TrimSpace(req.Style)
 		if req.Style == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "style prompt is required"})
+			return
+		}
+		if req.Engine == "ace" {
+			totalChars := utf8.RuneCountInString(req.Style) + utf8.RuneCountInString(req.Lyrics)
+			if totalChars > 4096 {
+				writeJSON(w, http.StatusBadRequest, map[string]any{
+					"error": fmt.Sprintf("style + lyrics is %d characters (max 4096 for ACE Music v1 Flash — trim by %d characters)", totalChars, totalChars-4096),
+				})
+				return
+			}
+		}
+		if req.Duration < 0 || req.Duration > 600 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "duration must be between 0 (Auto) and 600 seconds"})
+			return
+		}
+		if req.Seed < 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "seed must be >= 0"})
+			return
+		}
+		if req.ClipAt < 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "clip_at must be >= 0"})
 			return
 		}
 		req.ScoreFrom = strings.TrimSpace(req.ScoreFrom)

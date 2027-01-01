@@ -276,7 +276,7 @@
         <span class="chip" onclick="ins('[bridge]\n')">+ [bridge]</span>
         <span class="chip" onclick="ins('[outro]\n')">+ [outro]</span>
       </div>
-      <textarea id="lyrics" rows="9" placeholder="[verse]&#10;Write your lyrics here (or leave blank for instrumental)..."></textarea>
+      <textarea id="lyrics" rows="9" placeholder="[verse]&#10;Write your lyrics here (or leave blank for instrumental)..." oninput="syncCharCount()"></textarea>
     </div>
     <div class="toggle-row" id="keepMelodyBox" style="display:none;border-color:rgba(255,77,121,0.55);background:rgba(255,77,121,0.09)">
       <div>
@@ -327,6 +327,10 @@
         <label>Seed</label>
         <input type="number" id="seed" placeholder="Random">
       </div>
+    </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--dim);padding:0 2px">
+      <span>ACE prompt budget (style + lyrics)</span>
+      <span id="charCount">0 / 4,096 chars</span>
     </div>
     <button class="create-btn" id="createBtn" onclick="createSong()">✦ Create Song</button>
   </aside>
@@ -403,9 +407,25 @@ function parseStyleTags() {
     .filter(Boolean);
 }
 
+function syncCharCount() {
+  const n = document.getElementById('style').value.length + document.getElementById('lyrics').value.length;
+  const el = document.getElementById('charCount');
+  if (!el) return;
+  if (n > 4096) {
+    el.textContent = n.toLocaleString() + ' / 4,096 (OVER by ' + (n - 4096) + '!)';
+    el.style.color = '#ff5c77';
+    el.style.fontWeight = '700';
+  } else {
+    el.textContent = n.toLocaleString() + ' / 4,096 chars';
+    el.style.color = n > 3600 ? '#ff8c42' : 'var(--dim)';
+    el.style.fontWeight = '500';
+  }
+}
+
 function syncStyleChips() {
   const cur = new Set(parseStyleTags().map(s => s.toLowerCase()));
   chipNodes.forEach(({ tag, el }) => el.classList.toggle('on', cur.has(tag.toLowerCase())));
+  syncCharCount();
 }
 
 function toggleStyleTag(tag) {
@@ -813,7 +833,19 @@ function onEngineChange() {
 
 async function createSong() {
   const style = document.getElementById('style').value.trim();
+  const lyrics = document.getElementById('lyrics').value;
   if (!style) { alert('Enter a Style of Music prompt first.'); return; }
+  const totalChars = style.length + lyrics.length;
+  if (totalChars > 4096) {
+    alert('Prompt too long: Style + Lyrics is ' + totalChars + ' characters (max 4,096 for ACE Music v1 Flash). Trim by ' + (totalChars - 4096) + ' characters.');
+    return;
+  }
+  const durRaw = document.getElementById('duration').value.trim();
+  const durCheck = durRaw === '' ? 0 : parseFloat(durRaw);
+  if (isNaN(durCheck) || durCheck < 0 || durCheck > 600) {
+    alert('Duration must be between 15 and 600 seconds (or blank for Auto).');
+    return;
+  }
   const btn = document.getElementById('createBtn');
   btn.disabled = true;
   try {

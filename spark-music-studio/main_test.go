@@ -134,12 +134,13 @@ func TestHTTPRoutesAndSecurity(t *testing.T) {
 		t.Fatalf("unexpected track metadata: %+v", tr.Tracks[0])
 	}
 
-	// 4. Reject missing style, invalid engine, and path traversal in score_from
-	for _, body := range []string{`{"title":"x"}`, `{"style":"jazz","engine":"unknown"}`, `{"style":"jazz","score_from":"../etc"}`} {
+	// 4. Reject missing style, invalid engine, out-of-range duration/chars, and path traversal in score_from
+	tooLong := `{"style":"jazz","lyrics":"` + strings.Repeat("a", 4100) + `"}`
+	for _, body := range []string{`{"title":"x"}`, `{"style":"jazz","engine":"unknown"}`, `{"style":"jazz","duration":999}`, `{"style":"jazz","seed":-1}`, tooLong, `{"style":"jazz","score_from":"../etc"}`} {
 		rr = httptest.NewRecorder()
 		studio.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/generate", strings.NewReader(body)))
 		if rr.Code != http.StatusBadRequest {
-			t.Fatalf("POST /api/generate %s: code=%d, want 400", body, rr.Code)
+			t.Fatalf("POST /api/generate %s: code=%d, want 400", body[:min(len(body), 60)], rr.Code)
 		}
 	}
 
