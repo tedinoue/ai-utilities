@@ -151,4 +151,19 @@ func TestHTTPRoutesAndSecurity(t *testing.T) {
 			t.Fatalf("GET %s: code=%d, want 403", path, rr.Code)
 		}
 	}
+
+	// 6. DELETE /api/tracks rejects traversal and deletes valid track cleanly
+	rr = httptest.NewRecorder()
+	studio.ServeHTTP(rr, httptest.NewRequest(http.MethodDelete, "/api/tracks?id=../escape", nil))
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("DELETE traversal code=%d, want 400", rr.Code)
+	}
+	rr = httptest.NewRecorder()
+	studio.ServeHTTP(rr, httptest.NewRequest(http.MethodDelete, "/api/tracks?id=studio_20270101_000000_demo", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("DELETE valid track code=%d, want 200", rr.Code)
+	}
+	if _, err := os.Stat(trackDir); !os.IsNotExist(err) {
+		t.Fatalf("expected track dir removed, err=%v", err)
+	}
 }

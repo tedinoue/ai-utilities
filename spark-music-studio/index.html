@@ -615,6 +615,38 @@ async function exportVideo(id, btn, ev) {
   }
 }
 
+async function deleteTrack(id, ev) {
+  if (ev) ev.stopPropagation();
+  const t = tracks.find(x => x.id === id);
+  if (!t) return;
+  if (!confirm('Delete "' + t.title + '" permanently from the music library?')) return;
+  try {
+    const res = await fetch('/api/tracks?id=' + encodeURIComponent(id), { method: 'DELETE' });
+    const d = await res.json();
+    if (!res.ok) {
+      alert(d.error || 'Delete failed');
+      return;
+    }
+    if (currentId === id) {
+      audio.pause();
+      audio.removeAttribute('src');
+      currentId = null;
+      document.getElementById('pTitle').textContent = 'Select a track';
+      document.getElementById('pSub').textContent = 'Ready';
+      document.getElementById('pDl').style.display = 'none';
+      document.getElementById('lyrTitle').textContent = 'Lyrics';
+      document.getElementById('lyrSub').textContent = 'Select a track to follow along';
+      document.getElementById('lyrBody').innerHTML = '<div class="lyr-empty">Click any track in the library to view its lyrics and follow along as it plays.</div>';
+      lyricTimeline = [];
+    }
+    if (scoreFromId === id) clearScoreLock();
+    tracks = tracks.filter(x => x.id !== id);
+    renderTracks();
+  } catch (e) {
+    alert('Delete error: ' + e);
+  }
+}
+
 function renderTracks() {
   document.getElementById('libCount').textContent = tracks.length + ' tracks';
   const list = document.getElementById('trackList');
@@ -633,6 +665,7 @@ function renderTracks() {
           <button class="icon-btn" onclick="reuseTrack('${esc(t.id)}', event)">Remix</button>
           <button class="icon-btn" onclick="exportVideo('${esc(t.id)}', this, event)">${t.video_url ? 'MP4 ↓' : 'Video 🎬'}</button>
           <a class="icon-btn" href="${esc(t.audio_url)}" download="${esc(t.id)}.wav" onclick="event.stopPropagation()">WAV ↓</a>
+          <button class="icon-btn" onclick="deleteTrack('${esc(t.id)}', event)" title="Delete song from library" aria-label="Delete song">🗑</button>
         </div>
       </div>
     </div>`;

@@ -516,6 +516,35 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 	case p == "/api/tracks" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, map[string]any{"tracks": s.listTracks()})
+	case p == "/api/tracks" && r.Method == http.MethodDelete:
+		id := strings.TrimSpace(r.URL.Query().Get("id"))
+		if id == "" || strings.Contains(id, "..") || strings.ContainsAny(id, "/\\") {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid track id"})
+			return
+		}
+		s.mu.Lock()
+		busy := s.exporting[id]
+		s.mu.Unlock()
+		if busy {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "track is currently exporting video"})
+			return
+		}
+		baseAbs, err1 := filepath.Abs(s.cfg.MusicDir)
+		targetAbs, err2 := filepath.Abs(filepath.Join(s.cfg.MusicDir, id))
+		if err1 != nil || err2 != nil || !strings.HasPrefix(targetAbs, baseAbs+string(os.PathSeparator)) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid track path"})
+			return
+		}
+		st, err := os.Stat(targetAbs)
+		if err != nil || !st.IsDir() {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "track not found"})
+			return
+		}
+		if err := os.RemoveAll(targetAbs); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": fmt.Sprintf("delete failed: %v", err)})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": id})
 	case p == "/api/jobs" && r.Method == http.MethodGet:
 		s.mu.Lock()
 		cp := make([]Job, 0, len(s.jobs))
