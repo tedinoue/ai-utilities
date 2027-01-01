@@ -296,10 +296,11 @@
       </div>
       <div id="clipControls" style="display:none;gap:8px;grid-template-columns:1fr 90px">
         <select id="clipMode" onchange="document.getElementById('clipAtWrap').style.display=(this.value==='extend'?'block':'none')">
+          <option value="cover">Genre-Remix via ABC Score (SheetSage2)</option>
           <option value="extend">Extend into longer song (+60s / Duration)</option>
           <option value="rerender">Re-render clip (same length, subtle restyle)</option>
         </select>
-        <div id="clipAtWrap">
+        <div id="clipAtWrap" style="display:none">
           <input type="number" id="clipAt" placeholder="At (s)" min="2" step="1" title="Cut point in seconds (keeps clip up to here)">
         </div>
       </div>
@@ -592,16 +593,17 @@ function clearClip() {
   document.getElementById('clipBox').style.borderColor = 'var(--border)';
 }
 
-function attachClip(clipId, name, durSec) {
+function attachClip(clipId, name, durSec, defaultMode) {
   clearScoreLock();
   activeClipId = clipId;
   activeClipDur = durSec || 0;
+  const mode = defaultMode || 'cover';
   document.getElementById('clipInfo').textContent = name + ' (' + fmt(durSec) + ')';
   document.getElementById('clipControls').style.display = 'grid';
   document.getElementById('clipClearBtn').style.display = 'inline-block';
   document.getElementById('clipBox').style.borderColor = 'rgba(255,77,121,0.55)';
-  document.getElementById('clipMode').value = 'extend';
-  document.getElementById('clipAtWrap').style.display = 'block';
+  document.getElementById('clipMode').value = mode;
+  document.getElementById('clipAtWrap').style.display = (mode === 'extend' ? 'block' : 'none');
   document.getElementById('clipAt').value = Math.max(2, Math.floor(durSec));
 }
 
@@ -617,9 +619,9 @@ async function uploadClip(input) {
     const res = await fetch('/api/upload-clip', { method: 'POST', body: fd });
     const d = await res.json();
     if (!res.ok) { alert(d.error || 'Upload failed'); return; }
-    attachClip(d.clip_id, d.name || f.name, d.duration_sec);
+    attachClip(d.clip_id, d.name || f.name, d.duration_sec, 'cover');
     if (!document.getElementById('title').value.trim()) {
-      document.getElementById('title').value = (d.name || 'Clip').replace(/\.[^.]+$/, '') + ' (Extended)';
+      document.getElementById('title').value = (d.name || 'Clip').replace(/\.[^.]+$/, '') + ' (Remix)';
     }
   } catch (e) {
     alert('Upload error: ' + e);
@@ -636,7 +638,7 @@ function extendTrack(id, ev) {
   document.getElementById('title').value = t.title + ' (Extended)';
   document.getElementById('style').value = t.style || '';
   document.getElementById('lyrics').value = t.lyrics || '';
-  attachClip(t.id, t.title, t.duration_sec);
+  attachClip(t.id, t.title, t.duration_sec, 'extend');
   document.getElementById('style').focus();
 }
 

@@ -83,9 +83,11 @@ type Config struct {
 	AceLMSubdir    string
 	GroovaPython   string
 	GroovaModels   string
-	GroovaRepo     string
-	GroovaScript   string
-	WhisperXPython string
+	GroovaRepo      string
+	GroovaScript    string
+	SheetSagePython string
+	SheetSageRunner string
+	WhisperXPython  string
 	VideoPython    string
 	ScriptsDir     string
 }
@@ -240,34 +242,99 @@ func (s *Studio) runJob(job *Job) {
 				return
 			}
 		}
-		clipScript := s.resolveScript("clip_remix.py")
-		if clipScript == "" {
-			s.failJob(job, "clip_remix.py not found next to binary or in --scripts-dir")
-			return
-		}
 		mode := job.ClipMode
-		if mode != "rerender" {
-			mode = "extend"
+		if mode == "" {
+			mode = "cover"
 		}
-		args = []string{
-			clipScript,
-			"--backend", "pytorch",
-			"--lm-backend", s.cfg.AceLMBackend,
-			"--models", s.cfg.AceModels,
-			"--target", filepath.Join(s.cfg.AceModels, s.cfg.AceLMSubdir),
-			"--dit", filepath.Join(s.cfg.AceModels, "dit"),
-			"--decoder", filepath.Join(s.cfg.AceModels, "decoder"),
-			"--audio", clipPath,
-			"--mode", mode,
-			"--out", outDir,
-			"--caption", job.Style,
-			"--lyrics", job.Lyrics,
-		}
-		if s.cfg.AceBits != "" && s.cfg.AceBits != "0" {
-			args = append(args, "--bits", s.cfg.AceBits)
-		}
-		if mode == "extend" && job.ClipAt > 0 {
-			args = append(args, "--at", fmt.Sprintf("%.2f", job.ClipAt))
+		if mode == "cover" {
+			abcCacheDir := filepath.Join(s.cfg.MusicDir, "_clips", ".abc_cache")
+			_ = os.MkdirAll(abcCacheDir, 0o755)
+			cachedABC := filepath.Join(abcCacheDir, job.ClipID+".abc")
+			scorePath := filepath.Join(outDir, "score.abc")
+			if sb, err := os.ReadFile(cachedABC); err == nil && len(strings.TrimSpace(string(sb))) > 0 {
+				_ = os.WriteFile(scorePath, sb, 0o644)
+			} else {
+				if s.cfg.SheetSagePython == "" || s.cfg.SheetSageRunner == "" {
+					s.failJob(job, "SheetSage2 not configured (pass --sheetsage-python and --sheetsage-runner)")
+					return
+				}
+				s.mu.Lock()
+				job.Stage = "Transcribing clip to ABC score (SheetSage2)..."
+				s.mu.Unlock()
+				home, _ := os.UserHomeDir()
+				ssRoot := filepath.Join(s.cfg.AceModels, "sheetsage2")
+				ssOut := filepath.Join(outDir, "_sheetsage")
+				ssRes := filepath.Join(outDir, "_sheetsage_res.json")
+				_ = os.MkdirAll(ssOut, 0o755)
+				scmd := exec.Command(s.cfg.SheetSagePython, s.cfg.SheetSageRunner, "--root", ssRoot, "--audio", clipPath, "--out", ssOut, "--result", ssRes)
+				scmd.Env = append(os.Environ(), "HF_MODULES_CACHE="+filepath.Join(home, ".cache", "sheetsage2_hf_modules"))
+				if outBytes, err := scmd.CombinedOutput(); err != nil {
+					s.failJob(job, fmt.Sprintf("SheetSage2 transcription failed: %v: %s", err, strings.TrimSpace(string(outBytes))))
+					return
+				}
+				rb, err := os.ReadFile(ssRes)
+				if err != nil {
+					s.failJob(job, "SheetSage2 produced no result json")
+					return
+				}
+				var parsed struct {
+					ABC      string `json:"abc"`
+					ABCError string `json:"abc_error"`
+				}
+				if err := json.Unmarshal(rb, &parsed); err != nil || strings.TrimSpace(parsed.ABC) == "" {
+					s.failJob(job, "SheetSage2 returned empty ABC score: "+parsed.ABCError)
+					return
+				}
+				abcBytes := []byte(strings.TrimSpace(parsed.ABC) + "\n")
+				_ = os.WriteFile(cachedABC, abcBytes, 0o644)
+				_ = os.WriteFile(scorePath, abcBytes, 0o644)
+				_ = os.RemoveAll(ssOut)
+				_ = os.Remove(ssRes)
+			}
+			args = []string{
+				"-m", "acemusic.generate",
+				"--backend", "pytorch",
+				"--lm-backend", s.cfg.AceLMBackend,
+				"--target", filepath.Join(s.cfg.AceModels, s.cfg.AceLMSubdir),
+				"--dit", filepath.Join(s.cfg.AceModels, "dit"),
+				"--decoder", filepath.Join(s.cfg.AceModels, "decoder"),
+				"--score", scorePath,
+				"--out", outDir,
+				"--caption", job.Style,
+				"--lyrics", job.Lyrics,
+			}
+			if s.cfg.AceBits != "" && s.cfg.AceBits != "0" {
+				args = append(args, "--bits", s.cfg.AceBits)
+			}
+		} else {
+			clipScript := s.resolveScript("clip_remix.py")
+			if clipScript == "" {
+				s.failJob(job, "clip_remix.py not found next to binary or in --scripts-dir")
+				return
+			}
+			if mode != "rerender" {
+				mode = "extend"
+			}
+			args = []string{
+				clipScript,
+				"--backend", "pytorch",
+				"--lm-backend", s.cfg.AceLMBackend,
+				"--models", s.cfg.AceModels,
+				"--target", filepath.Join(s.cfg.AceModels, s.cfg.AceLMSubdir),
+				"--dit", filepath.Join(s.cfg.AceModels, "dit"),
+				"--decoder", filepath.Join(s.cfg.AceModels, "decoder"),
+				"--audio", clipPath,
+				"--mode", mode,
+				"--out", outDir,
+				"--caption", job.Style,
+				"--lyrics", job.Lyrics,
+			}
+			if s.cfg.AceBits != "" && s.cfg.AceBits != "0" {
+				args = append(args, "--bits", s.cfg.AceBits)
+			}
+			if mode == "extend" && job.ClipAt > 0 {
+				args = append(args, "--at", fmt.Sprintf("%.2f", job.ClipAt))
+			}
 		}
 	} else {
 		args = []string{
@@ -1040,6 +1107,8 @@ func main() {
 	groovaModels := flag.String("groova-models", envOr("GROOVA_MODELS_DIR", ""), "optional GroovaMusic weights directory")
 	groovaRepo := flag.String("groova-repo", envOr("GROOVA_REPO", ""), "optional GroovaMusic source repo path")
 	groovaScript := flag.String("groova-script", envOr("GROOVA_SCRIPT", ""), "optional path to run_groova_fp8.py (auto-discovers ../groova-dit-fp8/run_groova_fp8.py)")
+	sheetSagePy := flag.String("sheetsage-python", envOr("SHEETSAGE_PYTHON", ""), "optional Python executable with SheetSage2 installed for audio-to-ABC cover remixing")
+	sheetSageRunner := flag.String("sheetsage-runner", envOr("SHEETSAGE_RUNNER", ""), "optional path to acemusic/cover/sheetsage2_runner.py")
 	whisperxPy := flag.String("whisperx-python", envOr("WHISPERX_PYTHON", ""), "optional Python executable with whisperx for automatic lyric sync")
 	videoPy := flag.String("video-python", envOr("VIDEO_PYTHON", "python3"), "Python executable with numpy + Pillow for MP4 video export")
 	scriptsDir := flag.String("scripts-dir", envOr("MUSIC_STUDIO_SCRIPTS_DIR", ""), "optional directory containing sync_lyrics.py and export_video.py")
@@ -1061,9 +1130,11 @@ func main() {
 		AceLMSubdir:    *aceLMSubdir,
 		GroovaPython:   *groovaPy,
 		GroovaModels:   *groovaModels,
-		GroovaRepo:     *groovaRepo,
-		GroovaScript:   *groovaScript,
-		WhisperXPython: *whisperxPy,
+		GroovaRepo:      *groovaRepo,
+		GroovaScript:    *groovaScript,
+		SheetSagePython: *sheetSagePy,
+		SheetSageRunner: *sheetSageRunner,
+		WhisperXPython:  *whisperxPy,
 		VideoPython:    *videoPy,
 		ScriptsDir:     *scriptsDir,
 	})
