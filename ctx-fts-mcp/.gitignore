@@ -1,0 +1,13 @@
+# Compiled binaries
+bin/
+ctx-fts-mcp
+
+# Local SQLite databases
+*.db
+*.db-wal
+*.db-shm
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/

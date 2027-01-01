@@ -1,0 +1,22 @@
+# Example policy list for protected_file_guard.py
+#
+# Syntax:
+#   - One glob per line (matched against absolute, canonical, and relative paths)
+#   - `#` begins a comment
+#   - `!pattern` is a negation carve-out that overrides all positive patterns
+
+# Resident instruction files loaded into agent context on every session
+CLAUDE.md
+AGENTS.md
+*/CLAUDE.md
+*/AGENTS.md
+.claude/skills/*/SKILL.md
+.agents/skills/*/SKILL.md
+
+# External memory index outside the repository
+*/memory/MEMORY.md
+
+# Carve-outs: per-session scratchpads and example fixtures are never gated
+!*/SCRATCHPAD.md
+!*/*_DRAFT.md
+!docs/examples/*

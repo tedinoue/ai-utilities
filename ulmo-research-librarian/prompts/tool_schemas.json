@@ -1,0 +1,229 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "web_search",
+      "description": "Run raw web searches and return unaltered titles, snippets, and resolved URLs (no intermediate AI summary). Pass a single string in `query` or a batch of 1 to 5 strings in `queries`. Open any primary source you plan to cite with `web_fetch`.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "A single search query string."
+          },
+          "queries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 5,
+            "description": "Optional batch of 1 to 5 search queries executed together in one fast call."
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "web_fetch",
+      "description": "Download a public http/https web page (private/loopback/internal addresses are blocked). Short pages return whole; long pages are stored in full under a session handle (e.g. `r1`) and return a compact 4,000-character opening preview plus total length. Use `find_in_page` to pull exact tables, methods, or verbatim quotes from stored pages without bloating context.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Public http:// or https:// URL to fetch."
+          },
+          "max_chars": {
+            "type": "integer",
+            "minimum": 500,
+            "description": "Optional cap if fewer characters than the full page are needed."
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "find_in_page",
+      "description": "Deterministic case-insensitive search inside a stored `web_fetch` or long tool result (e.g. `r1`) for a phrase, table, metric, or keyword, returning verbatim surrounding passages with character offsets.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "string",
+            "description": "Stored result handle returned by `web_fetch` (e.g. 'r1')."
+          },
+          "query": {
+            "type": "string",
+            "description": "Case-insensitive phrase or keywords to locate (e.g. 'Table 2', 'baseline', 'sample size')."
+          },
+          "context_chars": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 2000,
+            "default": 600,
+            "description": "Characters of surrounding context on each side of each match (default 600, max 2000)."
+          },
+          "max_matches": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 12,
+            "default": 6,
+            "description": "Maximum number of merged match regions to return (default 6, max 12)."
+          }
+        },
+        "required": [
+          "result",
+          "query"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "read_more",
+      "description": "Read a specific 1-indexed sequential chunk of a stored long result (e.g. `r1`) verbatim when a table or appendix spans multiple screens.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "string",
+            "description": "Stored result handle (e.g. 'r1')."
+          },
+          "part": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "1-indexed chunk number to retrieve."
+          }
+        },
+        "required": [
+          "result",
+          "part"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "verify_identifier",
+      "description": "Verify a scholarly identifier (doi, pmid, arxiv, isbn) against canonical registries (Crossref, NCBI, arXiv, Open Library) and optional expected author/title/year. Strictly distinguishes `confirmed`, `mismatch`, and `could_not_verify`. Confirms bibliographic identity only, not claim support.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id_type": {
+            "type": "string",
+            "enum": [
+              "doi",
+              "pmid",
+              "arxiv",
+              "isbn"
+            ],
+            "description": "Identifier registry type."
+          },
+          "identifier": {
+            "type": "string",
+            "description": "Raw identifier string (e.g. '10.1145/192161.192167', '25844066', '2503.04830v3', '9780262016919')."
+          },
+          "expect_author": {
+            "type": "string",
+            "description": "Optional expected author surname or fragment."
+          },
+          "expect_title": {
+            "type": "string",
+            "description": "Optional expected title fragment."
+          },
+          "expect_year": {
+            "type": "integer",
+            "description": "Optional expected publication year."
+          }
+        },
+        "required": [
+          "id_type",
+          "identifier"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "write_report",
+      "description": "Save a Markdown research report to the librarian's output directory and immediately run deterministic `quote_check` against all pages fetched in this session. Returns `{path, bytes, quote_check}` with `{checked, matched, matches, unmatched, sources_checked}` so any unmatched quotes can be repaired in the same run.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Short slug for the report file (e.g. 'quantization-benchmark-review')."
+          },
+          "text": {
+            "type": "string",
+            "description": "Full Markdown report content (or updated content when repairing unmatched quotes)."
+          }
+        },
+        "required": [
+          "name",
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "local_search",
+      "description": "Optional local knowledge-base or memory search for internal notes, decisions, and records. Keep retrieved internal context private and never forward private records into public web queries.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Semantic or keyword search query against the local knowledge base."
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional list of specific record IDs to open in full."
+          },
+          "scope": {
+            "type": "string",
+            "description": "Optional collection, namespace, or access scope to search within."
+          },
+          "k": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "default": 10,
+            "description": "Maximum number of results to return (default 10)."
+          },
+          "after": {
+            "type": "string",
+            "description": "Optional ISO date lower bound (YYYY-MM-DD)."
+          },
+          "before": {
+            "type": "string",
+            "description": "Optional ISO date upper bound (YYYY-MM-DD)."
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  }
+]
