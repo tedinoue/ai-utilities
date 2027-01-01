@@ -241,6 +241,10 @@
 
 <div class="workspace">
   <aside class="sidebar">
+    <div style="display:flex;align-items:center;justify-content:space-between">
+      <span style="font-size:13px;font-weight:700;letter-spacing:-0.01em">Create</span>
+      <button class="icon-btn" onclick="resetCreateForm()" title="Clear form and start a fresh song">+ New Song</button>
+    </div>
     <div>
       <label>Song Title</label>
       <input type="text" id="title" placeholder="e.g. Midnight Signal">
@@ -547,13 +551,24 @@ function clearScoreLock() {
   document.getElementById('keepMelodyBox').style.display = 'none';
 }
 
+function resetCreateForm() {
+  document.getElementById('title').value = '';
+  document.getElementById('style').value = '';
+  document.getElementById('lyrics').value = '';
+  document.getElementById('seed').value = '';
+  document.getElementById('duration').value = '';
+  document.getElementById('abc').checked = true;
+  clearScoreLock();
+  document.getElementById('title').focus();
+}
+
 function reuseTrack(id, ev) {
   if (ev) ev.stopPropagation();
   const t = tracks.find(x => x.id === id);
   if (!t) return;
   document.getElementById('title').value = t.title + ' (Remix)';
-  if (t.style) document.getElementById('style').value = t.style;
-  if (t.lyrics) document.getElementById('lyrics').value = t.lyrics;
+  document.getElementById('style').value = t.style || '';
+  document.getElementById('lyrics').value = t.lyrics || '';
   if (t.has_score) {
     scoreFromId = t.id;
     document.getElementById('keepMelodySrc').textContent = 'ABC score from "' + t.title + '"';
