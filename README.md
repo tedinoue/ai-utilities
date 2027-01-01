@@ -10,13 +10,34 @@ Rather than scattering dozens of tiny single-purpose repositories across GitHub,
 
 ## Index
 
+### Security, Boundary Hygiene & Agent Guards
+
 | Utility | Language | What it does | Docs |
 |---|---|---|---|
 | [`ingress-sanitize/`](ingress-sanitize/) | Go (stdlib) + Python bridge | Strips invisible Unicode prompt-injection steganography (Tags, Variation Selectors Supplement, BiDi overrides, zero-width controls) and hidden HTML/CSS elements from untrusted text before it enters an LLM context. Runs as a CLI, JSON filter, or loopback HTTP daemon. | [README](ingress-sanitize/README.md) · [Whitepaper](ingress-sanitize/WHITEPAPER.md) |
 | [`egress-redactor/`](egress-redactor/) | Python (stdlib) | Redacts high-confidence secrets (API keys, private keys, JWTs, bearer tokens, and custom local tokens) from non-streaming JSON and live OpenAI/Anthropic SSE streams — including secrets split across arbitrary chunk boundaries, reasoning traces, and tool-call arguments. | [README](egress-redactor/README.md) · [Whitepaper](egress-redactor/WHITEPAPER.md) |
-| [`spark-music-studio/`](spark-music-studio/) | Go (stdlib) + optional Python | Lightweight local web studio for ACE Music v1 Flash: single static Go binary with embedded 3-pane UI, zero idle VRAM, melody-preserving ABC-score remixing, optional WhisperX global-DP lyric sync, and 720p 3D waveform MP4 export with closed captions. | [README](spark-music-studio/README.md) · [Whitepaper](spark-music-studio/WHITEPAPER.md) |
-| [`ctx-fts-mcp/`](ctx-fts-mcp/) | Go (stdlib + CGo `libsqlite3`) + Python (stdlib) | Zero-dependency SQLite FTS5/BM25 context offloader and MCP server (`ctx_run`, `ctx_index_file`, `ctx_search`) that indexes large command outputs and files into heading-aware chunks with process-group timeout isolation so verbose tool output never floods an agent's context window. | [README](ctx-fts-mcp/README.md) · [Whitepaper](ctx-fts-mcp/WHITEPAPER.md) |
 | [`agent-shell-guards/`](agent-shell-guards/) | Python (stdlib) | Deterministic `PreToolUse` shell, SSH, Git, and protected-file guard kit (`bash_quoting_guard`, `ssh_payload_guard`, `git_destructive_guard`, `protected_file_guard`) plus `saferun` post-shell-parse `@file` argument launcher. | [README](agent-shell-guards/README.md) · [Whitepaper](agent-shell-guards/WHITEPAPER.md) |
+
+### Agent Memory, Context & Continuity (MCP Servers)
+
+| Utility | Language | What it does | Docs |
+|---|---|---|---|
+| [`smart-memory/`](smart-memory/) | Python (`mcp`; optional `fastembed`/`numpy`) | **SMART** (Synthetic Memory Activation and Retrieval Threading): local-first SQLite + FTS5 linked, nonsense-probe calibrated episodic and procedural memory MCP server with surprise-weighted MMR, directed `why`-annotated links, non-destructive supersession, and strict `_CheckedArgs` tool validation. | [README](smart-memory/README.md) · [Whitepaper](smart-memory/WHITEPAPER.md) |
+| [`ctx-fts-mcp/`](ctx-fts-mcp/) | Go (stdlib + CGo `libsqlite3`) + Python (stdlib) | Zero-dependency SQLite FTS5/BM25 context offloader and MCP server (`ctx_run`, `ctx_index_file`, `ctx_search`) that indexes large command outputs and files into heading-aware chunks with process-group timeout isolation so verbose tool output never floods an agent's context window. | [README](ctx-fts-mcp/README.md) · [Whitepaper](ctx-fts-mcp/WHITEPAPER.md) |
+| [`book-bible-server/`](book-bible-server/) | Python (`mcp` + stdlib SQLite/FTS5) | Local-first multi-project continuity bible MCP server for long-form fiction and worldbuilding: entity-attribute-relationship graph, chapter-indexed provenance, timeline/thread tracking, and append-only `change_log`. | [README](book-bible-server/README.md) · [Whitepaper](book-bible-server/WHITEPAPER.md) |
+
+### Local Inference, Routing & Media
+
+| Utility | Language | What it does | Docs |
+|---|---|---|---|
+| [`llm-switchboard/`](llm-switchboard/) | Python (stdlib) | Zero-dependency hybrid local (Ollama/vLLM/llama.cpp) + cloud OpenAI-compatible switchboard with structural local/cloud GPU-claim isolation, served-not-card context introspection, reasoning `max_tokens` floor, empty-`<think>` SSE filter, and Ollama graded reasoning + tool-call bridge. | [README](llm-switchboard/README.md) · [Whitepaper](llm-switchboard/WHITEPAPER.md) |
+| [`spark-music-studio/`](spark-music-studio/) | Go (stdlib) + optional Python | Lightweight local web studio for ACE Music v1 Flash: single static Go binary with embedded 3-pane UI, zero idle VRAM, melody-preserving ABC-score remixing, optional WhisperX global-DP lyric sync, and 720p 3D waveform MP4 export with closed captions. | [README](spark-music-studio/README.md) · [Whitepaper](spark-music-studio/WHITEPAPER.md) |
+| [`groova-dit-fp8/`](groova-dit-fp8/) | CUDA C++17 + Python (`torch`/`ctypes`) | Drop-in FP8 E4M3 + 16-layer CUDA Graph FlowHead DiT engine for GroovaMusic (`sm_89`/`90`/`120`/`121`, 3.4× end-to-end speedup, `0.999668` cosine vs BF16, ~6.3 GiB loaded / ~7.5–8.0 GiB peak VRAM). *(MIT engine; upstream weights are non-commercial.)* | [README](groova-dit-fp8/README.md) · [Whitepaper](groova-dit-fp8/WHITEPAPER.md) |
+
+### Research & Verification
+
+| Utility | Language | What it does | Docs |
+|---|---|---|---|
 | [`paper-verify/`](paper-verify/) | Python (stdlib) | Zero-dependency scholarly paper metadata fetcher (Crossref, PubMed, PMC, bioRxiv/medRxiv, arXiv, Semantic Scholar, Open Library) and strict 3-way citation verifier (`confirmed` / `mismatch` / `could_not_verify`) that never conflates rate limits or transport errors with hallucinated IDs. | [README](paper-verify/README.md) · [Whitepaper](paper-verify/WHITEPAPER.md) |
 | [`ulmo-research-librarian/`](ulmo-research-librarian/) | Architecture Whitepaper + Prompts + Python (stdlib) | Architecture whitepaper, sanitized drop-in system prompt, OpenAI-compatible tool schemas, and standalone deterministic `quote_check.py` verifier for running a grounded, local-model research librarian on desktop hardware. | [README](ulmo-research-librarian/README.md) · [Whitepaper](ulmo-research-librarian/WHITEPAPER.md) |
 

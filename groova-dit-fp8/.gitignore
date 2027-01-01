@@ -1,0 +1,5 @@
+libgroova_dit_fp8.so
+__pycache__/
+*.py[cod]
+*.wav
+.venv*/

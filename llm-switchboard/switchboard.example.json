@@ -1,0 +1,116 @@
+{
+  "host": "127.0.0.1",
+  "port": 8330,
+  "ollama_url": "http://127.0.0.1:11434",
+  "vllm_ports": [8000, 8001, 8002],
+  "starve_floor": 6000,
+  "local_gpu_claim_file": null,
+  "egress_redactor": null,
+  "api_key_files": {
+    "dotenv": null,
+    "json": null
+  },
+  "measured_context": {
+    "qwen2.5vl:32b": 128000,
+    "mistral-small:latest": 262144
+  },
+  "providers": {
+    "openai": {
+      "base_url": "https://api.openai.com",
+      "api_key_env": "OPENAI_API_KEY"
+    },
+    "openrouter": {
+      "base_url": "https://openrouter.ai/api",
+      "api_key_env": "OPENROUTER_API_KEY"
+    },
+    "gemini": {
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "api_key_env": "GEMINI_API_KEY",
+      "chat_suffix": "/chat/completions"
+    },
+    "xai": {
+      "base_url": "https://api.x.ai",
+      "api_key_env": "XAI_API_KEY"
+    },
+    "deepseek": {
+      "base_url": "https://api.deepseek.com",
+      "api_key_env": "DEEPSEEK_API_KEY"
+    },
+    "anthropic": {
+      "base_url": "https://openrouter.ai/api",
+      "api_key_env": "OPENROUTER_API_KEY"
+    }
+  },
+  "cloud_models": {
+    "openai/gpt-4o": {
+      "provider": "openai",
+      "upstream": "gpt-4o",
+      "starves": false,
+      "vision": true,
+      "tools": true,
+      "context_length": 128000,
+      "context_length_source": "published (OpenAI docs)"
+    },
+    "openai/o3-mini": {
+      "provider": "openai",
+      "upstream": "o3-mini",
+      "starves": false,
+      "vision": false,
+      "tools": true,
+      "context_length": 200000,
+      "context_length_source": "published (OpenAI docs)"
+    },
+    "gemini/gemini-2.5-pro": {
+      "provider": "gemini",
+      "upstream": "gemini-2.5-pro",
+      "starves": true,
+      "vision": true,
+      "tools": true,
+      "context_length": 1048576,
+      "context_length_source": "published (Google AI docs)"
+    },
+    "gemini/gemini-2.5-flash": {
+      "provider": "gemini",
+      "upstream": "gemini-2.5-flash",
+      "starves": true,
+      "vision": true,
+      "tools": true,
+      "context_length": 1048576,
+      "context_length_source": "published (Google AI docs)"
+    },
+    "xai/grok-3": {
+      "provider": "xai",
+      "upstream": "grok-3",
+      "starves": false,
+      "vision": false,
+      "tools": true,
+      "context_length": 131072,
+      "context_length_source": "published (xAI docs)"
+    },
+    "deepseek/deepseek-chat": {
+      "provider": "deepseek",
+      "upstream": "deepseek-chat",
+      "starves": false,
+      "vision": false,
+      "tools": true,
+      "context_length": 65536,
+      "context_length_source": "published (DeepSeek docs)"
+    },
+    "deepseek/deepseek-reasoner": {
+      "provider": "deepseek",
+      "upstream": "deepseek-reasoner",
+      "starves": false,
+      "vision": false,
+      "tools": true
+    },
+    "anthropic/claude-sonnet-4": {
+      "provider": "anthropic",
+      "upstream": "anthropic/claude-sonnet-4",
+      "starves": false,
+      "vision": true,
+      "tools": true,
+      "context_length": 200000,
+      "context_length_source": "published (OpenRouter catalogue)"
+    }
+  }
+}
