@@ -112,6 +112,8 @@
   }
   .job-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; }
   .job-stage { font-size: 12px; color: #ffb3c6; font-weight: 600; }
+  .job-prog-bg { width: 100%; height: 6px; border-radius: 999px; background: rgba(255,255,255,0.09); overflow: hidden; margin: 7px 0 4px; }
+  .job-prog-fill { height: 100%; border-radius: 999px; background: var(--grad); transition: width .45s ease; }
   .job-log { font: 11px/1.4 ui-monospace, monospace; color: var(--dim); max-height: 64px; overflow-y: auto; margin-top: 5px; }
 
   .track-list { display: flex; flex-direction: column; gap: 8px; }
@@ -856,16 +858,20 @@ async function pollJobs() {
   const active = jobs.filter(j => j.status === 'running' || j.status === 'queued' || j.status === 'error');
   const doneCount = jobs.filter(j => j.status === 'done').length;
   if (doneCount > lastDoneCount) { lastDoneCount = doneCount; await loadTracks(); }
-  document.getElementById('jobsWrap').innerHTML = active.map(j => `
+  document.getElementById('jobsWrap').innerHTML = active.map(j => {
+    const pct = Math.max(0, Math.min(100, j.progress || (j.status === 'queued' ? 2 : 5)));
+    return `
     <div class="job-card">
       <div class="job-top">
         <strong>${esc(j.title)}</strong>
-        <span class="job-stage">${esc(j.stage)} ${j.elapsed_s ? '(' + j.elapsed_s.toFixed(0) + 's)' : ''}</span>
+        <span class="job-stage">${esc(j.stage)} · ${pct}% ${j.elapsed_s ? '(' + j.elapsed_s.toFixed(0) + 's)' : ''}</span>
       </div>
+      ${j.status !== 'error' ? `<div class="job-prog-bg"><div class="job-prog-fill" style="width:${pct}%"></div></div>` : ''}
       ${j.error ? `<div style="color:#ff7b7b;font-size:12px">${esc(j.error)}</div>` : ''}
       ${(j.logs && j.logs.length) ? `<div class="job-log">${esc(j.logs.slice(-4).join('\n'))}</div>` : ''}
     </div>
-  `).join('');
+  `;
+  }).join('');
 }
 
 async function loadTracks() {
@@ -890,7 +896,7 @@ async function loadHealth() {
 
 async function loadAll() { await Promise.all([loadHealth(), loadTracks(), pollJobs()]); }
 loadAll();
-setInterval(pollJobs, 2500);
+setInterval(pollJobs, 1200);
 </script>
 </body>
 </html>

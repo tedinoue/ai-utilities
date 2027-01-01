@@ -65,6 +65,7 @@ type Job struct {
 	Duration  float64  `json:"duration"`
 	Status    string   `json:"status"` // queued | running | done | error
 	Stage     string   `json:"stage"`
+	Progress  int      `json:"progress"` // 0..100
 	StartedAt string   `json:"started_at"`
 	ElapsedS  float64  `json:"elapsed_s"`
 	Logs      []string `json:"logs"`
@@ -117,7 +118,13 @@ func (s *Studio) worker() {
 	}
 }
 
-var slugRe = regexp.MustCompile(`[^a-z0-9]+`)
+var (
+	slugRe      = regexp.MustCompile(`[^a-z0-9]+`)
+	reMusicToks = regexp.MustCompile(`music:\s+(\d+)\s+tokens`)
+	reTokBudget = regexp.MustCompile(`(\d+)\s+tokens to generate`)
+	rePlanDur   = regexp.MustCompile(`plan:.*?(\d+)\s*s\b`)
+	reDitWin    = regexp.MustCompile(`DiT window\s+\d+-(\d+)`)
+)
 
 func makeSlug(title string) string {
 	s := strings.Trim(slugRe.ReplaceAllString(strings.ToLower(strings.TrimSpace(title)), "_"), "_")
@@ -222,6 +229,7 @@ func (s *Studio) runJob(job *Job) {
 	s.mu.Lock()
 	job.Status = "running"
 	job.Stage = "Loading ACE Music v1 Flash..."
+	job.Progress = 4
 	job.started = time.Now()
 	job.StartedAt = job.started.Format("15:04:05")
 	s.mu.Unlock()
@@ -260,6 +268,7 @@ func (s *Studio) runJob(job *Job) {
 				}
 				s.mu.Lock()
 				job.Stage = "Transcribing clip to ABC score (SheetSage2)..."
+				job.Progress = 10
 				s.mu.Unlock()
 				home, _ := os.UserHomeDir()
 				ssRoot := filepath.Join(s.cfg.AceModels, "sheetsage2")
@@ -388,6 +397,10 @@ func (s *Studio) runJob(job *Job) {
 
 	sc := bufio.NewScanner(pr)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	estTokens := 2500.0
+	if job.Duration > 0 {
+		estTokens = job.Duration * 25.0
+	}
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -395,23 +408,76 @@ func (s *Studio) runJob(job *Job) {
 		}
 		s.mu.Lock()
 		job.ElapsedS = time.Since(job.started).Seconds()
+		setProg := func(p int) {
+			if p > job.Progress && p <= 99 {
+				job.Progress = p
+			}
+		}
+		if m := reTokBudget.FindStringSubmatch(line); len(m) == 2 {
+			var n float64
+			if _, err := fmt.Sscanf(m[1], "%f", &n); err == nil && n > 50 {
+				estTokens = n
+			}
+		} else if m := rePlanDur.FindStringSubmatch(line); len(m) == 2 {
+			var sec float64
+			if _, err := fmt.Sscanf(m[1], "%f", &sec); err == nil && sec >= 10 {
+				estTokens = sec * 25.0
+			}
+		}
 		switch {
 		case strings.Contains(line, "Encoding audio clip"):
 			job.Stage = "Encoding audio clip (MS2 + tokenizer)..."
+			setProg(10)
 		case strings.Contains(line, "Extending song"):
 			job.Stage = line
+			setProg(16)
 		case strings.Contains(line, "Re-rendering audio"):
 			job.Stage = "Re-rendering audio from clip tokens..."
+			setProg(20)
+		case strings.Contains(line, "language model ready:"):
+			job.Stage = "Language model ready..."
+			setProg(14)
 		case strings.Contains(line, "stage plan:"):
 			job.Stage = "Planning song structure..."
+			setProg(18)
 		case strings.Contains(line, "stage abc:") || strings.Contains(line, "| abc:"):
 			job.Stage = "Composing ABC musical score..."
+			setProg(24)
 		case strings.Contains(line, "| music:"):
-			job.Stage = "Generating music tokens..."
+			if m := reMusicToks.FindStringSubmatch(line); len(m) == 2 {
+				var cur float64
+				_, _ = fmt.Sscanf(m[1], "%f", &cur)
+				frac := cur / estTokens
+				if frac > 1.0 {
+					frac = 1.0
+				}
+				setProg(28 + int(frac*42.0))
+				job.Stage = fmt.Sprintf("Generating music tokens (%.0f / ~%.0f)...", cur, estTokens)
+			} else {
+				job.Stage = "Generating music tokens..."
+				setProg(35)
+			}
+		case strings.Contains(line, "DiT condition encoded"):
+			job.Stage = "Encoding DiT conditioning..."
+			setProg(72)
 		case strings.Contains(line, "DiT window"):
 			job.Stage = "Rendering 48 kHz stereo audio..."
+			if m := reDitWin.FindStringSubmatch(line); len(m) == 2 {
+				var endF float64
+				_, _ = fmt.Sscanf(m[1], "%f", &endF)
+				frac := endF / estTokens
+				if frac > 1.0 {
+					frac = 1.0
+				}
+				setProg(74 + int(frac*16.0))
+			} else {
+				setProg(80)
+			}
+		case strings.Contains(line, "decoder window"):
+			setProg(88)
 		case strings.Contains(line, "saved "):
 			job.Stage = "Finalizing WAV..."
+			setProg(94)
 		}
 		job.Logs = append(job.Logs, line)
 		if len(job.Logs) > 30 {
@@ -473,6 +539,7 @@ func (s *Studio) runJob(job *Job) {
 			if _, err := os.Stat(s.cfg.WhisperXPython); err == nil {
 				s.mu.Lock()
 				job.Stage = "Syncing lyrics to audio (WhisperX)..."
+				job.Progress = 96
 				s.mu.Unlock()
 				_ = exec.Command(s.cfg.WhisperXPython, syncScript, outDir).Run()
 			}
@@ -482,6 +549,7 @@ func (s *Studio) runJob(job *Job) {
 	s.mu.Lock()
 	job.Status = "done"
 	job.Stage = "Complete"
+	job.Progress = 100
 	job.ElapsedS = time.Since(job.started).Seconds()
 	job.TrackID = folder
 	s.mu.Unlock()
