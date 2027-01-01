@@ -1,0 +1,26 @@
+# AI Utilities
+
+A collection of small, standalone, zero-dependency utilities built for running local and hybrid AI agent infrastructure reliably.
+
+Rather than scattering dozens of tiny single-purpose repositories across GitHub, each utility lives in its own self-contained subfolder with:
+
+- **Working code & unit tests** (zero third-party runtime dependencies by design)
+- **`README.md`** — quick-start usage, build instructions, and integration examples
+- **`WHITEPAPER.md`** — a complete architectural specification (threat model, algorithms, edge cases, and design rationale) so you can drop the code in directly **or** recreate the exact behavior in any language or stack
+
+## Index
+
+| Utility | Language | What it does | Docs |
+|---|---|---|---|
+| [`ingress-sanitize/`](ingress-sanitize/) | Go (stdlib) + Python bridge | Strips invisible Unicode prompt-injection steganography (Tags, Variation Selectors Supplement, BiDi overrides, zero-width controls) and hidden HTML/CSS elements from untrusted text before it enters an LLM context. Runs as a CLI, JSON filter, or loopback HTTP daemon. | [README](ingress-sanitize/README.md) · [Whitepaper](ingress-sanitize/WHITEPAPER.md) |
+| [`egress-redactor/`](egress-redactor/) | Python (stdlib) | Redacts high-confidence secrets (API keys, private keys, JWTs, bearer tokens, and custom local tokens) from non-streaming JSON and live OpenAI/Anthropic SSE streams — including secrets split across arbitrary chunk boundaries, reasoning traces, and tool-call arguments. | [README](egress-redactor/README.md) · [Whitepaper](egress-redactor/WHITEPAPER.md) |
+
+## Design principles
+
+1. **Zero third-party runtime dependencies.** Every utility compiles or runs with the language's standard library alone, so it builds offline, starts in milliseconds, and carries no supply-chain bloat.
+2. **Deterministic structure at the boundary.** Boundary hygiene checks operate on codepoint ranges, markup structure, and linear-time patterns — never by asking another LLM to judge untrusted prose.
+3. **Architecture-first documentation.** Every subfolder ships a standalone `WHITEPAPER.md` describing the exact data flow, invariants, and failure boundaries so the design outlives any single runtime.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
