@@ -76,9 +76,10 @@ type Job struct {
 }
 
 type Config struct {
-	MusicDir       string
-	DefaultEngine  string // ace | groova
-	AcePython      string
+	MusicDir        string
+	DefaultEngine   string // ace | groova
+	IdleUnload      time.Duration
+	AcePython       string
 	AceModels      string
 	AceLMBackend   string
 	AceBits        string
@@ -94,13 +95,26 @@ type Config struct {
 	ScriptsDir     string
 }
 
+type residentAce struct {
+	cmd      *exec.Cmd
+	stdin    io.WriteCloser
+	stdout   *bufio.Scanner
+	lastUsed time.Time
+}
+
 type Studio struct {
 	cfg Config
 
-	mu        sync.Mutex
-	jobs      []*Job
-	jobQueue  chan *Job
-	exporting map[string]bool
+	mu              sync.Mutex
+	jobs            []*Job
+	jobQueue        chan *Job
+	exporting       map[string]bool
+	busy            bool
+	activeJob       *Job
+	activeEstTokens float64
+
+	workerMu sync.Mutex
+	ace      *residentAce
 }
 
 func NewStudio(cfg Config) *Studio {
@@ -110,7 +124,207 @@ func NewStudio(cfg Config) *Studio {
 		exporting: map[string]bool{},
 	}
 	go s.worker()
+	if cfg.IdleUnload > 0 {
+		go s.idleWatchdog()
+	}
 	return s
+}
+
+func (s *Studio) idleWatchdog() {
+	t := time.NewTicker(30 * time.Second)
+	defer t.Stop()
+	for range t.C {
+		s.mu.Lock()
+		busy := s.busy
+		s.mu.Unlock()
+		if busy {
+			continue
+		}
+		s.workerMu.Lock()
+		shouldUnload := s.ace != nil && time.Since(s.ace.lastUsed) >= s.cfg.IdleUnload
+		s.workerMu.Unlock()
+		if shouldUnload {
+			fmt.Fprintf(os.Stderr, "[spark-music-studio] idle %v — flushing ACE Music v1 Flash from GPU (0 GB VRAM)\n", s.cfg.IdleUnload)
+			s.unloadAceWorker()
+		}
+	}
+}
+
+func (s *Studio) isWarm() bool {
+	s.workerMu.Lock()
+	defer s.workerMu.Unlock()
+	return s.ace != nil
+}
+
+func (s *Studio) unloadAceWorker() {
+	s.workerMu.Lock()
+	w := s.ace
+	s.ace = nil
+	s.workerMu.Unlock()
+	if w == nil {
+		return
+	}
+	_ = w.stdin.Close()
+	done := make(chan error, 1)
+	go func() { done <- w.cmd.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		_ = w.cmd.Process.Kill()
+		<-done
+	}
+}
+
+func (s *Studio) ensureAceWorker() (*residentAce, error) {
+	s.workerMu.Lock()
+	defer s.workerMu.Unlock()
+	if s.ace != nil {
+		return s.ace, nil
+	}
+	workerScript := s.resolveScript("ace_worker.py")
+	if workerScript == "" {
+		return nil, fmt.Errorf("ace_worker.py not found")
+	}
+	args := []string{
+		workerScript,
+		"--backend", "pytorch",
+		"--lm-backend", s.cfg.AceLMBackend,
+		"--target", filepath.Join(s.cfg.AceModels, s.cfg.AceLMSubdir),
+		"--dit", filepath.Join(s.cfg.AceModels, "dit"),
+		"--decoder", filepath.Join(s.cfg.AceModels, "decoder"),
+	}
+	if s.cfg.AceBits != "" && s.cfg.AceBits != "0" {
+		args = append(args, "--bits", s.cfg.AceBits)
+	}
+	cmd := exec.Command(s.cfg.AcePython, args...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	readyCh := make(chan bool, 1)
+	go func() {
+		sc := bufio.NewScanner(stderrPipe)
+		sc.Buffer(make([]byte, 64*1024), 1024*1024)
+		signaled := false
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if line == "" {
+				continue
+			}
+			if !signaled && strings.Contains(line, "ACE_WORKER_READY") {
+				signaled = true
+				readyCh <- true
+				continue
+			}
+			s.mu.Lock()
+			if s.activeJob != nil {
+				s.ingestProgressLineLocked(s.activeJob, line, &s.activeEstTokens)
+			}
+			s.mu.Unlock()
+		}
+		if !signaled {
+			readyCh <- false
+		}
+	}()
+	if ok := <-readyCh; !ok {
+		_ = cmd.Wait()
+		return nil, fmt.Errorf("ace_worker exited before becoming ready")
+	}
+	stdoutSc := bufio.NewScanner(stdoutPipe)
+	stdoutSc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	w := &residentAce{cmd: cmd, stdin: stdin, stdout: stdoutSc, lastUsed: time.Now()}
+	s.ace = w
+	return w, nil
+}
+
+func (s *Studio) ingestProgressLineLocked(job *Job, line string, estTokens *float64) {
+	job.ElapsedS = time.Since(job.started).Seconds()
+	setProg := func(p int) {
+		if p > job.Progress && p <= 99 {
+			job.Progress = p
+		}
+	}
+	if m := reTokBudget.FindStringSubmatch(line); len(m) == 2 {
+		var n float64
+		if _, err := fmt.Sscanf(m[1], "%f", &n); err == nil && n > 50 {
+			*estTokens = n
+		}
+	} else if m := rePlanDur.FindStringSubmatch(line); len(m) == 2 {
+		var sec float64
+		if _, err := fmt.Sscanf(m[1], "%f", &sec); err == nil && sec >= 10 {
+			*estTokens = sec * 25.0
+		}
+	}
+	switch {
+	case strings.Contains(line, "Encoding audio clip"):
+		job.Stage = "Encoding audio clip (MS2 + tokenizer)..."
+		setProg(10)
+	case strings.Contains(line, "Extending song"):
+		job.Stage = line
+		setProg(16)
+	case strings.Contains(line, "Re-rendering audio"):
+		job.Stage = "Re-rendering audio from clip tokens..."
+		setProg(20)
+	case strings.Contains(line, "language model ready:"):
+		job.Stage = "Language model ready..."
+		setProg(14)
+	case strings.Contains(line, "stage plan:"):
+		job.Stage = "Planning song structure..."
+		setProg(18)
+	case strings.Contains(line, "stage abc:") || strings.Contains(line, "| abc:"):
+		job.Stage = "Composing ABC musical score..."
+		setProg(24)
+	case strings.Contains(line, "| music:"):
+		if m := reMusicToks.FindStringSubmatch(line); len(m) == 2 {
+			var cur float64
+			_, _ = fmt.Sscanf(m[1], "%f", &cur)
+			frac := cur / *estTokens
+			if frac > 1.0 {
+				frac = 1.0
+			}
+			setProg(28 + int(frac*42.0))
+			job.Stage = fmt.Sprintf("Generating music tokens (%.0f / ~%.0f)...", cur, *estTokens)
+		} else {
+			job.Stage = "Generating music tokens..."
+			setProg(35)
+		}
+	case strings.Contains(line, "DiT condition encoded"):
+		job.Stage = "Encoding DiT conditioning..."
+		setProg(72)
+	case strings.Contains(line, "DiT window"):
+		job.Stage = "Rendering 48 kHz stereo audio..."
+		if m := reDitWin.FindStringSubmatch(line); len(m) == 2 {
+			var endF float64
+			_, _ = fmt.Sscanf(m[1], "%f", &endF)
+			frac := endF / *estTokens
+			if frac > 1.0 {
+				frac = 1.0
+			}
+			setProg(74 + int(frac*16.0))
+		} else {
+			setProg(80)
+		}
+	case strings.Contains(line, "decoder window"):
+		setProg(88)
+	case strings.Contains(line, "saved "):
+		job.Stage = "Finalizing WAV..."
+		setProg(94)
+	}
+	job.Logs = append(job.Logs, line)
+	if len(job.Logs) > 30 {
+		job.Logs = job.Logs[len(job.Logs)-30:]
+	}
 }
 
 func (s *Studio) worker() {
@@ -224,16 +438,33 @@ func (s *Studio) runJob(job *Job) {
 		eng = "ace"
 	}
 	if eng == "groova" {
+		s.unloadAceWorker()
 		s.runGroovaJob(job)
 		return
 	}
 	s.mu.Lock()
+	s.busy = true
+	s.activeJob = job
+	s.activeEstTokens = 2500.0
+	if job.Duration > 0 {
+		s.activeEstTokens = job.Duration * 25.0
+	}
 	job.Status = "running"
-	job.Stage = "Loading ACE Music v1 Flash..."
+	if s.isWarm() {
+		job.Stage = "Starting on warm GPU..."
+	} else {
+		job.Stage = "Loading ACE Music v1 Flash..."
+	}
 	job.Progress = 4
 	job.started = time.Now()
 	job.StartedAt = job.started.Format("15:04:05")
 	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.busy = false
+		s.activeJob = nil
+		s.mu.Unlock()
+	}()
 
 	folder := makeSlug(job.Title)
 	outDir := filepath.Join(s.cfg.MusicDir, folder)
@@ -347,6 +578,57 @@ func (s *Studio) runJob(job *Job) {
 			}
 		}
 	} else {
+		// Use resident ACE worker when --idle-unload > 0 and ace_worker.py is available
+		scorePath := ""
+		if job.ScoreFrom != "" {
+			cand := filepath.Join(s.cfg.MusicDir, job.ScoreFrom, "score.abc")
+			if _, err := os.Stat(cand); err == nil {
+				scorePath = cand
+			}
+		}
+		if s.cfg.IdleUnload > 0 && s.resolveScript("ace_worker.py") != "" {
+			w, err := s.ensureAceWorker()
+			if err != nil {
+				s.failJob(job, "failed to start resident ACE worker: "+err.Error())
+				return
+			}
+			reqObj := map[string]any{
+				"out":      outDir,
+				"caption":  job.Style,
+				"lyrics":   job.Lyrics,
+				"abc":      job.ABC,
+				"score":    scorePath,
+				"seed":     job.Seed,
+				"duration": job.Duration,
+			}
+			rb, _ := json.Marshal(reqObj)
+			if _, err := w.stdin.Write(append(rb, '\n')); err != nil {
+				s.unloadAceWorker()
+				s.failJob(job, "resident worker write failed: "+err.Error())
+				return
+			}
+			if !w.stdout.Scan() {
+				s.unloadAceWorker()
+				s.failJob(job, "resident worker exited unexpectedly")
+				return
+			}
+			s.workerMu.Lock()
+			w.lastUsed = time.Now()
+			s.workerMu.Unlock()
+			var res struct {
+				OK    bool   `json:"ok"`
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(w.stdout.Bytes(), &res); err != nil || !res.OK {
+				msg := res.Error
+				if msg == "" && err != nil {
+					msg = err.Error()
+				}
+				s.failJob(job, "generation failed: "+msg)
+				return
+			}
+			goto afterExec
+		}
 		args = []string{
 			"-m", "acemusic.generate",
 			"--backend", "pytorch",
@@ -361,13 +643,8 @@ func (s *Studio) runJob(job *Job) {
 		if s.cfg.AceBits != "" && s.cfg.AceBits != "0" {
 			args = append(args, "--bits", s.cfg.AceBits)
 		}
-		if job.ScoreFrom != "" {
-			scorePath := filepath.Join(s.cfg.MusicDir, job.ScoreFrom, "score.abc")
-			if _, err := os.Stat(scorePath); err == nil {
-				args = append(args, "--score", scorePath)
-			} else if job.ABC {
-				args = append(args, "--abc")
-			}
+		if scorePath != "" {
+			args = append(args, "--score", scorePath)
 		} else if job.ABC {
 			args = append(args, "--abc")
 		}
@@ -379,119 +656,43 @@ func (s *Studio) runJob(job *Job) {
 		args = append(args, "--duration", fmt.Sprintf("%.0f", job.Duration))
 	}
 
-	cmd := exec.Command(s.cfg.AcePython, args...)
-	pr, pw, err := os.Pipe()
-	if err != nil {
-		s.failJob(job, err.Error())
-		return
-	}
-	cmd.Stdout = pw
-	cmd.Stderr = pw
+	{
+		cmd := exec.Command(s.cfg.AcePython, args...)
+		pr, pw, err := os.Pipe()
+		if err != nil {
+			s.failJob(job, err.Error())
+			return
+		}
+		cmd.Stdout = pw
+		cmd.Stderr = pw
 
-	if err := cmd.Start(); err != nil {
+		if err := cmd.Start(); err != nil {
+			pw.Close()
+			pr.Close()
+			s.failJob(job, err.Error())
+			return
+		}
 		pw.Close()
+
+		sc := bufio.NewScanner(pr)
+		sc.Buffer(make([]byte, 64*1024), 1024*1024)
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if line == "" {
+				continue
+			}
+			s.mu.Lock()
+			s.ingestProgressLineLocked(job, line, &s.activeEstTokens)
+			s.mu.Unlock()
+		}
 		pr.Close()
-		s.failJob(job, err.Error())
-		return
-	}
-	pw.Close()
 
-	sc := bufio.NewScanner(pr)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	estTokens := 2500.0
-	if job.Duration > 0 {
-		estTokens = job.Duration * 25.0
+		if err := cmd.Wait(); err != nil {
+			s.failJob(job, fmt.Sprintf("generation exited: %v", err))
+			return
+		}
 	}
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		s.mu.Lock()
-		job.ElapsedS = time.Since(job.started).Seconds()
-		setProg := func(p int) {
-			if p > job.Progress && p <= 99 {
-				job.Progress = p
-			}
-		}
-		if m := reTokBudget.FindStringSubmatch(line); len(m) == 2 {
-			var n float64
-			if _, err := fmt.Sscanf(m[1], "%f", &n); err == nil && n > 50 {
-				estTokens = n
-			}
-		} else if m := rePlanDur.FindStringSubmatch(line); len(m) == 2 {
-			var sec float64
-			if _, err := fmt.Sscanf(m[1], "%f", &sec); err == nil && sec >= 10 {
-				estTokens = sec * 25.0
-			}
-		}
-		switch {
-		case strings.Contains(line, "Encoding audio clip"):
-			job.Stage = "Encoding audio clip (MS2 + tokenizer)..."
-			setProg(10)
-		case strings.Contains(line, "Extending song"):
-			job.Stage = line
-			setProg(16)
-		case strings.Contains(line, "Re-rendering audio"):
-			job.Stage = "Re-rendering audio from clip tokens..."
-			setProg(20)
-		case strings.Contains(line, "language model ready:"):
-			job.Stage = "Language model ready..."
-			setProg(14)
-		case strings.Contains(line, "stage plan:"):
-			job.Stage = "Planning song structure..."
-			setProg(18)
-		case strings.Contains(line, "stage abc:") || strings.Contains(line, "| abc:"):
-			job.Stage = "Composing ABC musical score..."
-			setProg(24)
-		case strings.Contains(line, "| music:"):
-			if m := reMusicToks.FindStringSubmatch(line); len(m) == 2 {
-				var cur float64
-				_, _ = fmt.Sscanf(m[1], "%f", &cur)
-				frac := cur / estTokens
-				if frac > 1.0 {
-					frac = 1.0
-				}
-				setProg(28 + int(frac*42.0))
-				job.Stage = fmt.Sprintf("Generating music tokens (%.0f / ~%.0f)...", cur, estTokens)
-			} else {
-				job.Stage = "Generating music tokens..."
-				setProg(35)
-			}
-		case strings.Contains(line, "DiT condition encoded"):
-			job.Stage = "Encoding DiT conditioning..."
-			setProg(72)
-		case strings.Contains(line, "DiT window"):
-			job.Stage = "Rendering 48 kHz stereo audio..."
-			if m := reDitWin.FindStringSubmatch(line); len(m) == 2 {
-				var endF float64
-				_, _ = fmt.Sscanf(m[1], "%f", &endF)
-				frac := endF / estTokens
-				if frac > 1.0 {
-					frac = 1.0
-				}
-				setProg(74 + int(frac*16.0))
-			} else {
-				setProg(80)
-			}
-		case strings.Contains(line, "decoder window"):
-			setProg(88)
-		case strings.Contains(line, "saved "):
-			job.Stage = "Finalizing WAV..."
-			setProg(94)
-		}
-		job.Logs = append(job.Logs, line)
-		if len(job.Logs) > 30 {
-			job.Logs = job.Logs[len(job.Logs)-30:]
-		}
-		s.mu.Unlock()
-	}
-	pr.Close()
-
-	if err := cmd.Wait(); err != nil {
-		s.failJob(job, fmt.Sprintf("generation exited: %v", err))
-		return
-	}
+afterExec:
 
 	dstWav := filepath.Join(outDir, "song.wav")
 	if _, err := os.Stat(dstWav); err != nil {
@@ -931,6 +1132,16 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": id})
+	case p == "/api/unload" && r.Method == http.MethodPost:
+		s.mu.Lock()
+		busy := s.busy
+		s.mu.Unlock()
+		if busy {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "cannot unload while a song is generating"})
+			return
+		}
+		s.unloadAceWorker()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "gpu_warm": false})
 	case p == "/api/jobs" && r.Method == http.MethodGet:
 		s.mu.Lock()
 		cp := make([]Job, 0, len(s.jobs))
@@ -942,7 +1153,11 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			cp = append(cp, jj)
 		}
 		s.mu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]any{"jobs": cp})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"jobs":            cp,
+			"gpu_warm":        s.isWarm(),
+			"idle_unload_min": int(s.cfg.IdleUnload.Minutes()),
+		})
 	case p == "/api/upload-clip" && r.Method == http.MethodPost:
 		if err := r.ParseMultipartForm(64 << 20); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid multipart upload"})
@@ -1188,6 +1403,7 @@ func main() {
 	port := flag.Int("port", envIntOr("MUSIC_STUDIO_PORT", 8360), "listen port")
 	musicDir := flag.String("music-dir", envOr("MUSIC_STUDIO_DIR", "./library"), "music library directory")
 	defaultEngine := flag.String("engine", envOr("MUSIC_STUDIO_ENGINE", "ace"), "default generation engine (ace | groova)")
+	idleUnload := flag.Duration("idle-unload", 30*time.Minute, "keep ACE Music v1 Flash resident in GPU memory until idle for this duration (0 disables)")
 	acePy := flag.String("ace-python", defaultAcePython(), "Python executable with acemusic installed")
 	aceModels := flag.String("ace-models", envOr("ACE_MODELS_DIR", "./models/ace-music-flash"), "ACE Music v1 Flash weights directory (containing lm-int4/, dit/, decoder/)")
 	aceLMBackend := flag.String("lm-backend", envOr("ACE_LM_BACKEND", "nanovllm"), "ACE LM backend (nanovllm | vllm | pytorch)")
@@ -1213,6 +1429,7 @@ func main() {
 	studio := NewStudio(Config{
 		MusicDir:       *musicDir,
 		DefaultEngine:  strings.ToLower(strings.TrimSpace(*defaultEngine)),
+		IdleUnload:     *idleUnload,
 		AcePython:      *acePy,
 		AceModels:      *aceModels,
 		AceLMBackend:   *aceLMBackend,

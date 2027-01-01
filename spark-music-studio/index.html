@@ -239,7 +239,11 @@
     <span>Spark Music Studio</span>
     <span class="badge">ACE Music v1 Flash · 48 kHz Stereo · Local GPU</span>
   </div>
-  <span class="badge" id="libCount">Loading library...</span>
+  <div style="display:flex;align-items:center;gap:8px">
+    <span class="badge" id="gpuBadge" title="ACE Flash stays warm in GPU memory and auto-flushes after 30 min idle">⚪ GPU Idle (0 GB)</span>
+    <button class="icon-btn" id="unloadBtn" style="display:none" onclick="unloadGPU()" title="Flush ACE Flash from GPU memory immediately">Unload GPU</button>
+    <span class="badge" id="libCount">Loading library...</span>
+  </div>
 </header>
 
 <div class="workspace">
@@ -882,10 +886,36 @@ async function createSong() {
   }
 }
 
+async function unloadGPU() {
+  const btn = document.getElementById('unloadBtn');
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/unload', { method: 'POST' });
+    const d = await r.json();
+    if (!r.ok) alert(d.error || 'Unload failed');
+    await pollJobs();
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 let lastDoneCount = 0;
 async function pollJobs() {
   const r = await fetch('/api/jobs');
   const d = await r.json();
+  const gb = document.getElementById('gpuBadge');
+  const ub = document.getElementById('unloadBtn');
+  if (gb) {
+    if (d.gpu_warm) {
+      gb.textContent = '🟢 GPU Warm (auto-flush ' + (d.idle_unload_min || 30) + 'm)';
+      gb.style.color = '#7ee787';
+      if (ub) ub.style.display = 'inline-block';
+    } else {
+      gb.textContent = '⚪ GPU Idle (0 GB)';
+      gb.style.color = 'var(--dim)';
+      if (ub) ub.style.display = 'none';
+    }
+  }
   const jobs = d.jobs || [];
   const active = jobs.filter(j => j.status === 'running' || j.status === 'queued' || j.status === 'error');
   const doneCount = jobs.filter(j => j.status === 'done').length;

@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Persistent resident ACE Music v1 Flash worker for Spark Music Studio.
+
+Keeps the LM (nanovllm INT4 CUDA Graph) + DiT + 48 kHz decoder resident in GPU memory
+across songs so each subsequent track starts in <1s instead of ~65s cold-load.
+Reads one JSON job per line on stdin, streams progress logs on stderr, writes one
+JSON result line per job on stdout, and exits cleanly (freeing 100% VRAM) when stdin closes.
+"""
+
+import argparse
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+from acemusic.audio_output import committed_pcm, write_wav
+from acemusic.backend import add_model_arguments, worker_commands
+from acemusic.host.encoding import utf8_streams
+from acemusic.host.logging_setup import configure, get_logger
+from acemusic.options import validate_options
+from acemusic.pipeline import Pipeline
+from acemusic.session import Session
+from acemusic.timeline import SAMPLE_RATE
+
+log = get_logger("ace_worker")
+
+
+def run_one(pipeline: Pipeline, req: dict) -> dict:
+    out_dir = Path(req["out"]).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    score_text = None
+    score_path = req.get("score") or ""
+    if score_path:
+        p = Path(score_path)
+        if p.is_file():
+            score_text = p.read_text(encoding="utf-8")
+
+    dur = req.get("duration")
+    if dur is not None and float(dur) <= 0:
+        dur = None
+    seed = req.get("seed")
+    if seed is not None and int(seed) <= 0:
+        seed = None
+
+    options = validate_options(
+        dict(
+            caption=req["caption"],
+            lyrics=req.get("lyrics") or "",
+            seed=seed,
+            duration=dur,
+            abc=bool(req.get("abc", True)) if not score_text else False,
+            music=True,
+            score=score_text,
+            cfg_scale=1,
+            fixed_window=True,
+            streaming=True,
+        )
+    )
+    session = Session(out_dir, options)
+    pipeline.run(session)
+    if session.status != "complete":
+        error = next((e.get("message", "") for e in reversed(session.events) if e.get("event") == "error"), "")
+        raise RuntimeError(f"generation {session.status}: {error}")
+
+    audio = committed_pcm(session.pcm)
+    if not len(audio):
+        raise ValueError("empty generated audio")
+    write_wav(audio, session.directory / "music.wav")
+    dst_wav = out_dir / "song.wav"
+    write_wav(audio, dst_wav)
+
+    # Save ABC score for future melody-preserving remixes
+    if score_text:
+        (out_dir / "score.abc").write_text(score_text.strip() + "\n", encoding="utf-8")
+    else:
+        last_abc = ""
+        for ev in session.events:
+            if ev.get("event") == "abc" and ev.get("text"):
+                last_abc = ev["text"]
+        if last_abc.strip():
+            (out_dir / "score.abc").write_text(last_abc.strip() + "\n", encoding="utf-8")
+
+    dur_s = len(audio) / float(SAMPLE_RATE)
+    print(f"saved {dst_wav} ({dur_s:.1f}s)", file=sys.stderr, flush=True)
+    return {"ok": True, "wav": str(dst_wav), "duration": round(dur_s, 2)}
+
+
+def main():
+    utf8_streams()
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_model_arguments(parser)
+    parser.add_argument("--quiet", action="store_true")
+    args = parser.parse_args()
+
+    configure("cli")
+    log_dir = Path(tempfile.mkdtemp(prefix="ace_worker_logs_"))
+    print("Loading ACE Music v1 Flash into GPU memory...", file=sys.stderr, flush=True)
+    pipeline = Pipeline(worker_commands(args), log_dir, staged=args.staged, quiet=args.quiet)
+    print("ACE_WORKER_READY", file=sys.stderr, flush=True)
+
+    try:
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                req = json.loads(raw)
+                res = run_one(pipeline, req)
+            except Exception as exc:
+                res = {"ok": False, "error": str(exc)}
+            print(json.dumps(res, ensure_ascii=False), flush=True)
+    finally:
+        print("Releasing ACE Music v1 Flash GPU memory...", file=sys.stderr, flush=True)
+        pipeline.close()
+
+
+if __name__ == "__main__":
+    main()
