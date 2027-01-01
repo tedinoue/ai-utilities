@@ -1,0 +1,31 @@
+[Unit]
+Description=GPU Crashlog 1 Hz fsync flight recorder
+After=local-fs.target systemd-journald.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/gpu-crashlog
+Restart=always
+RestartSec=2
+
+# Keep the flight recorder alive under severe memory and CPU pressure so
+# the final seconds before a lockup, OOM kill, or thermal trip hit disk.
+Nice=-10
+OOMScoreAdjust=-900
+
+# Default root log directory; creates /var/log/gpu-crashlog automatically.
+LogsDirectory=gpu-crashlog
+Environment=CRASHLOG_DIR=/var/log/gpu-crashlog
+Environment=CRASHLOG_TICK=1
+Environment=CRASHLOG_KEEP_DAYS=14
+Environment=CRASHLOG_PROC_NAMES=vllm,sglang,llama-server,ollama
+
+# Optional: probe an inference server metrics endpoint (JSON or Prometheus).
+# Leave unset/empty to disable engine HTTP probing.
+# Environment=CRASHLOG_ENGINE=http://127.0.0.1:8000/metrics
+
+# Optional: pin nvidia-smi to a specific GPU index or UUID on multi-GPU hosts.
+# Environment=CRASHLOG_GPU_INDEX=0
+
+[Install]
+WantedBy=multi-user.target

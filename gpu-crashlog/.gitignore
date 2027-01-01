@@ -1,0 +1,9 @@
+# Compiled binary (anchored so source files are never matched)
+/gpu-crashlog
+/bin/
+*.out
+
+# Local runtime logs
+/crashlog/
+vitals-*.tsv
+kernel-*.log
