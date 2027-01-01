@@ -84,6 +84,7 @@
     cursor: pointer; transition: all .15s;
   }
   .chip:hover { color: var(--text); border-color: var(--accent); }
+  .chip.on { color: #fff; border-color: var(--accent); background: rgba(255,77,121,0.2); }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .toggle-row {
     display: flex; align-items: center; justify-content: space-between;
@@ -257,9 +258,12 @@
       <input type="text" id="title" placeholder="e.g. Midnight Signal">
     </div>
     <div>
-      <label>Style of Music</label>
-      <textarea id="style" rows="4" placeholder="Genre, instruments, mood, BPM, vocal style..."></textarea>
-      <div class="chips" id="styleChips"></div>
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px">
+        <label style="margin:0">Style of Music</label>
+        <button class="icon-btn" style="padding:2px 7px;font-size:10px" onclick="document.getElementById('style').value='';syncStyleChips()" title="Clear style tags">Clear</button>
+      </div>
+      <textarea id="style" rows="3" placeholder="Click tags below to stack styles, or type your own description..." oninput="syncStyleChips()"></textarea>
+      <div class="chips" id="styleChips" style="max-height:112px;overflow-y:auto;padding-right:2px"></div>
     </div>
     <div>
       <label>Lyrics</label>
@@ -375,22 +379,52 @@
 
 <audio id="audio"></audio>
 <script>
-const PRESETS = [
-  ["1960s Acoustic Folk", "1960s Greenwich Village acoustic folk ballad, 88 BPM, clear gentle male tenor-baritone vocals with close two-part harmonies, delicate fingerpicked acoustic guitar arpeggios, warm chamber reverb, no drums"],
-  ["Atmospheric Electronica", "Cinematic atmospheric electronica soundtrack, 118 BPM, shimmering analog arpeggios, deep warm sub-bass, crisp minimal percussion, lush synth pads, airy expressive female vocals"],
-  ["Dark Cabaret Alt-Rock", "Indie alternative rock with dark cabaret grit, 108 BPM, smoky expressive alto vocal, warm overdriven electric guitar, crisp live drums, Rhodes piano and cello bridge"],
-  ["Latin Bolero-Folk", "Modern intimate Latin bolero-folk, 84 BPM, nylon-string Spanish guitar fingerpicking, warm upright bass, brushed cajon, muted trumpet bridge, husky bilingual alto vocal"],
-  ["Late-Night Jazz Noir", "Smoky late-night jazz noir, 76 BPM, warm Rhodes electric piano, walking upright bass, brushed snare, melancholic muted trumpet solo, intimate vinyl warmth"],
-  ["Orchestral Sci-Fi Score", "Sweeping cinematic orchestral sci-fi film score, 96 BPM, lush strings, French horns, delicate piano motif, pulsing analog synth undertone, instrumental"]
+const STYLE_TAGS = [
+  "synthwave", "retrowave", "cinematic orchestral", "cyberpunk", "ambient",
+  "indie folk", "acoustic folk", "classic rock", "alt-rock", "synth pop",
+  "jazz noir", "bossa nova", "lo-fi hip hop", "funk", "soul", "R&B",
+  "blues", "country", "drum & bass", "chamber strings",
+  "instrumental", "expressive female vocal", "warm male vocal", "close harmonies",
+  "analog synths", "fingerpicked acoustic guitar", "grand piano", "upright bass",
+  "saxophone", "punchy drums",
+  "upbeat", "driving", "dark", "atmospheric", "melancholic", "epic",
+  "wide spacious mix", "builds to climax"
 ];
 
 const chipsEl = document.getElementById('styleChips');
-PRESETS.forEach(([name, prompt]) => {
+const chipNodes = [];
+
+function parseStyleTags() {
+  return document.getElementById('style').value
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+}
+
+function syncStyleChips() {
+  const cur = new Set(parseStyleTags().map(s => s.toLowerCase()));
+  chipNodes.forEach(({ tag, el }) => el.classList.toggle('on', cur.has(tag.toLowerCase())));
+}
+
+function toggleStyleTag(tag) {
+  const tags = parseStyleTags();
+  const idx = tags.findIndex(t => t.toLowerCase() === tag.toLowerCase());
+  if (idx >= 0) {
+    tags.splice(idx, 1);
+  } else {
+    tags.push(tag);
+  }
+  document.getElementById('style').value = tags.join(', ');
+  syncStyleChips();
+}
+
+STYLE_TAGS.forEach(tag => {
   const c = document.createElement('span');
   c.className = 'chip';
-  c.textContent = name;
-  c.onclick = () => { document.getElementById('style').value = prompt; };
+  c.textContent = '+ ' + tag;
+  c.onclick = () => toggleStyleTag(tag);
   chipsEl.appendChild(c);
+  chipNodes.push({ tag, el: c });
 });
 
 function ins(tag) {
@@ -651,6 +685,7 @@ function resetCreateForm() {
   document.getElementById('abc').checked = true;
   clearScoreLock();
   clearClip();
+  syncStyleChips();
   document.getElementById('title').focus();
 }
 
