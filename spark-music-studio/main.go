@@ -1,0 +1,722 @@
+package main
+
+import (
+	"bufio"
+	"crypto/rand"
+	_ "embed"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+//go:embed index.html
+var indexHTML string
+
+type SyncLine struct {
+	Idx   int     `json:"idx"`
+	Text  string  `json:"text"`
+	Start float64 `json:"start"`
+	End   float64 `json:"end"`
+}
+
+type TrackMeta struct {
+	ID          string     `json:"id"`
+	Title       string     `json:"title"`
+	Style       string     `json:"style"`
+	Lyrics      string     `json:"lyrics"`
+	Engine      string     `json:"engine"`
+	ABC         bool       `json:"abc"`
+	Seed        int        `json:"seed,omitempty"`
+	DurationSec float64    `json:"duration_sec"`
+	CreatedAt   string     `json:"created_at"`
+	AudioURL    string     `json:"audio_url"`
+	VideoURL    string     `json:"video_url,omitempty"`
+	HasScore    bool       `json:"has_score,omitempty"`
+	SizeMB      float64    `json:"size_mb"`
+	Sync        []SyncLine `json:"sync,omitempty"`
+}
+
+type Job struct {
+	ID        string   `json:"id"`
+	Title     string   `json:"title"`
+	Style     string   `json:"style"`
+	Lyrics    string   `json:"lyrics"`
+	ABC       bool     `json:"abc"`
+	ScoreFrom string   `json:"score_from,omitempty"`
+	Seed      int      `json:"seed"`
+	Duration  float64  `json:"duration"`
+	Status    string   `json:"status"` // queued | running | done | error
+	Stage     string   `json:"stage"`
+	StartedAt string   `json:"started_at"`
+	ElapsedS  float64  `json:"elapsed_s"`
+	Logs      []string `json:"logs"`
+	Error     string   `json:"error,omitempty"`
+	TrackID   string   `json:"track_id,omitempty"`
+	started   time.Time
+}
+
+type Config struct {
+	MusicDir       string
+	AcePython      string
+	AceModels      string
+	AceLMBackend   string
+	AceBits        string
+	AceLMSubdir    string
+	WhisperXPython string
+	VideoPython    string
+	ScriptsDir     string
+}
+
+type Studio struct {
+	cfg Config
+
+	mu        sync.Mutex
+	jobs      []*Job
+	jobQueue  chan *Job
+	exporting map[string]bool
+}
+
+func NewStudio(cfg Config) *Studio {
+	s := &Studio{
+		cfg:       cfg,
+		jobQueue:  make(chan *Job, 32),
+		exporting: map[string]bool{},
+	}
+	go s.worker()
+	return s
+}
+
+func (s *Studio) worker() {
+	for job := range s.jobQueue {
+		s.runJob(job)
+	}
+}
+
+var slugRe = regexp.MustCompile(`[^a-z0-9]+`)
+
+func makeSlug(title string) string {
+	s := strings.Trim(slugRe.ReplaceAllString(strings.ToLower(strings.TrimSpace(title)), "_"), "_")
+	if s == "" {
+		s = "track"
+	}
+	if len(s) > 36 {
+		s = s[:36]
+	}
+	return fmt.Sprintf("studio_%s_%s", time.Now().Format("20060102_150405"), s)
+}
+
+func wavDuration(path string) (float64, float64) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return 0, 0
+	}
+	sizeMB := float64(st.Size()) / (1024 * 1024)
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, sizeMB
+	}
+	defer f.Close()
+	hdr := make([]byte, 44)
+	if _, err := io.ReadFull(f, hdr); err != nil {
+		return 0, sizeMB
+	}
+	if string(hdr[0:4]) != "RIFF" || string(hdr[8:12]) != "WAVE" {
+		return 0, sizeMB
+	}
+	byteRate := binary.LittleEndian.Uint32(hdr[28:32])
+	if byteRate == 0 {
+		return 0, sizeMB
+	}
+	dataBytes := float64(st.Size() - 44)
+	if dataBytes < 0 {
+		dataBytes = 0
+	}
+	return dataBytes / float64(byteRate), sizeMB
+}
+
+func (s *Studio) resolveScript(name string) string {
+	candidates := []string{}
+	if s.cfg.ScriptsDir != "" {
+		candidates = append(candidates, filepath.Join(s.cfg.ScriptsDir, name))
+	}
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), name))
+	}
+	if wd, err := os.Getwd(); err == nil {
+		candidates = append(candidates, filepath.Join(wd, name))
+	}
+	for _, p := range candidates {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	return ""
+}
+
+func (s *Studio) runJob(job *Job) {
+	s.mu.Lock()
+	job.Status = "running"
+	job.Stage = "Loading ACE Music v1 Flash..."
+	job.started = time.Now()
+	job.StartedAt = job.started.Format("15:04:05")
+	s.mu.Unlock()
+
+	folder := makeSlug(job.Title)
+	outDir := filepath.Join(s.cfg.MusicDir, folder)
+	_ = os.MkdirAll(outDir, 0o755)
+
+	args := []string{
+		"-m", "acemusic.generate",
+		"--backend", "pytorch",
+		"--lm-backend", s.cfg.AceLMBackend,
+		"--target", filepath.Join(s.cfg.AceModels, s.cfg.AceLMSubdir),
+		"--dit", filepath.Join(s.cfg.AceModels, "dit"),
+		"--decoder", filepath.Join(s.cfg.AceModels, "decoder"),
+		"--out", outDir,
+		"--caption", job.Style,
+		"--lyrics", job.Lyrics,
+	}
+	if s.cfg.AceBits != "" && s.cfg.AceBits != "0" {
+		args = append(args, "--bits", s.cfg.AceBits)
+	}
+	if job.ScoreFrom != "" {
+		scorePath := filepath.Join(s.cfg.MusicDir, job.ScoreFrom, "score.abc")
+		if _, err := os.Stat(scorePath); err == nil {
+			args = append(args, "--score", scorePath)
+		} else if job.ABC {
+			args = append(args, "--abc")
+		}
+	} else if job.ABC {
+		args = append(args, "--abc")
+	}
+	if job.Seed > 0 {
+		args = append(args, "--seed", fmt.Sprintf("%d", job.Seed))
+	}
+	if job.Duration > 0 {
+		args = append(args, "--duration", fmt.Sprintf("%.0f", job.Duration))
+	}
+
+	cmd := exec.Command(s.cfg.AcePython, args...)
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		s.failJob(job, err.Error())
+		return
+	}
+	cmd.Stdout = pw
+	cmd.Stderr = pw
+
+	if err := cmd.Start(); err != nil {
+		pw.Close()
+		pr.Close()
+		s.failJob(job, err.Error())
+		return
+	}
+	pw.Close()
+
+	sc := bufio.NewScanner(pr)
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		s.mu.Lock()
+		job.ElapsedS = time.Since(job.started).Seconds()
+		switch {
+		case strings.Contains(line, "stage plan:"):
+			job.Stage = "Planning song structure..."
+		case strings.Contains(line, "stage abc:") || strings.Contains(line, "| abc:"):
+			job.Stage = "Composing ABC musical score..."
+		case strings.Contains(line, "| music:"):
+			job.Stage = "Generating music tokens..."
+		case strings.Contains(line, "DiT window"):
+			job.Stage = "Rendering 48 kHz stereo audio..."
+		case strings.Contains(line, "saved "):
+			job.Stage = "Finalizing WAV..."
+		}
+		job.Logs = append(job.Logs, line)
+		if len(job.Logs) > 30 {
+			job.Logs = job.Logs[len(job.Logs)-30:]
+		}
+		s.mu.Unlock()
+	}
+	pr.Close()
+
+	if err := cmd.Wait(); err != nil {
+		s.failJob(job, fmt.Sprintf("generation exited: %v", err))
+		return
+	}
+
+	matches, _ := filepath.Glob(filepath.Join(outDir, "*", "music.wav"))
+	if len(matches) == 0 {
+		s.failJob(job, "no music.wav produced")
+		return
+	}
+	sort.Strings(matches)
+	srcWav := matches[len(matches)-1]
+	dstWav := filepath.Join(outDir, "song.wav")
+	if b, err := os.ReadFile(srcWav); err == nil {
+		_ = os.WriteFile(dstWav, b, 0o644)
+	}
+
+	if job.ScoreFrom != "" {
+		if sb, err := os.ReadFile(filepath.Join(s.cfg.MusicDir, job.ScoreFrom, "score.abc")); err == nil {
+			_ = os.WriteFile(filepath.Join(outDir, "score.abc"), sb, 0o644)
+		}
+	} else {
+		extractABCScore(filepath.Join(filepath.Dir(srcWav), "events.jsonl"), filepath.Join(outDir, "score.abc"))
+	}
+
+	dur, sz := wavDuration(dstWav)
+	meta := TrackMeta{
+		ID:          folder,
+		Title:       job.Title,
+		Style:       job.Style,
+		Lyrics:      job.Lyrics,
+		Engine:      "ACE Music v1 Flash",
+		ABC:         job.ABC,
+		Seed:        job.Seed,
+		DurationSec: dur,
+		CreatedAt:   time.Now().Format("2006-01-02 15:04"),
+		AudioURL:    "/audio/" + folder + "/song.wav",
+		SizeMB:      sz,
+	}
+	if mb, err := json.MarshalIndent(meta, "", "  "); err == nil {
+		_ = os.WriteFile(filepath.Join(outDir, "meta.json"), mb, 0o644)
+	}
+
+	// Best-effort WhisperX lyric alignment when configured
+	if strings.TrimSpace(job.Lyrics) != "" && s.cfg.WhisperXPython != "" {
+		syncScript := s.resolveScript("sync_lyrics.py")
+		if syncScript != "" {
+			if _, err := os.Stat(s.cfg.WhisperXPython); err == nil {
+				s.mu.Lock()
+				job.Stage = "Syncing lyrics to audio (WhisperX)..."
+				s.mu.Unlock()
+				_ = exec.Command(s.cfg.WhisperXPython, syncScript, outDir).Run()
+			}
+		}
+	}
+
+	s.mu.Lock()
+	job.Status = "done"
+	job.Stage = "Complete"
+	job.ElapsedS = time.Since(job.started).Seconds()
+	job.TrackID = folder
+	s.mu.Unlock()
+}
+
+func (s *Studio) failJob(job *Job, msg string) {
+	s.mu.Lock()
+	job.Status = "error"
+	job.Stage = "Failed"
+	job.Error = msg
+	if !job.started.IsZero() {
+		job.ElapsedS = time.Since(job.started).Seconds()
+	}
+	s.mu.Unlock()
+}
+
+func (s *Studio) listTracks() []TrackMeta {
+	ents, err := os.ReadDir(s.cfg.MusicDir)
+	if err != nil {
+		return []TrackMeta{}
+	}
+	type item struct {
+		mtime time.Time
+		meta  TrackMeta
+	}
+	var items []item
+	for _, e := range ents {
+		if !e.IsDir() {
+			continue
+		}
+		id := e.Name()
+		dir := filepath.Join(s.cfg.MusicDir, id)
+		wavPath := filepath.Join(dir, "song.wav")
+		st, err := os.Stat(wavPath)
+		if err != nil {
+			if m, _ := filepath.Glob(filepath.Join(dir, "*", "music.wav")); len(m) > 0 {
+				wavPath = m[len(m)-1]
+				st, err = os.Stat(wavPath)
+			}
+		}
+		if err != nil || st == nil {
+			continue
+		}
+
+		var tm TrackMeta
+		if mb, err := os.ReadFile(filepath.Join(dir, "meta.json")); err == nil {
+			_ = json.Unmarshal(mb, &tm)
+		}
+		if tm.ID == "" {
+			tm.ID = id
+		}
+		if tm.Title == "" {
+			tm.Title = prettyTitle(id)
+		}
+		if tm.Engine == "" {
+			tm.Engine = "ACE Music v1 Flash"
+		}
+		if tm.Style == "" {
+			if sm, _ := filepath.Glob(filepath.Join(dir, "*", "session.json")); len(sm) > 0 {
+				if sb, err := os.ReadFile(sm[len(sm)-1]); err == nil {
+					var sess struct {
+						Options struct {
+							Caption string `json:"caption"`
+							Lyrics  string `json:"lyrics"`
+							ABC     bool   `json:"abc"`
+						} `json:"options"`
+					}
+					if json.Unmarshal(sb, &sess) == nil {
+						tm.Style = sess.Options.Caption
+						tm.Lyrics = sess.Options.Lyrics
+						tm.ABC = sess.Options.ABC
+					}
+				}
+			}
+		}
+		dur, sz := wavDuration(wavPath)
+		tm.DurationSec = dur
+		tm.SizeMB = sz
+		if tm.CreatedAt == "" {
+			tm.CreatedAt = st.ModTime().Format("2006-01-02 15:04")
+		}
+		rel, _ := filepath.Rel(s.cfg.MusicDir, wavPath)
+		tm.AudioURL = "/audio/" + filepath.ToSlash(rel)
+		if _, err := os.Stat(filepath.Join(dir, "video.mp4")); err == nil {
+			tm.VideoURL = "/video/" + id + "/video.mp4"
+		}
+		if _, err := os.Stat(filepath.Join(dir, "score.abc")); err == nil {
+			tm.HasScore = true
+		}
+		if sb, err := os.ReadFile(filepath.Join(dir, "sync.json")); err == nil {
+			var sf struct {
+				Lines []SyncLine `json:"lines"`
+			}
+			if json.Unmarshal(sb, &sf) == nil && len(sf.Lines) > 0 {
+				tm.Sync = sf.Lines
+			}
+		}
+		items = append(items, item{mtime: st.ModTime(), meta: tm})
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].mtime.After(items[j].mtime) })
+	out := make([]TrackMeta, len(items))
+	for i, it := range items {
+		out[i] = it.meta
+	}
+	return out
+}
+
+func extractABCScore(eventsPath, dstPath string) {
+	f, err := os.Open(eventsPath)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	var lastABC string
+	for sc.Scan() {
+		line := sc.Text()
+		if !strings.Contains(line, `"abc"`) {
+			continue
+		}
+		var ev struct {
+			Event string `json:"event"`
+			Text  string `json:"text"`
+		}
+		if json.Unmarshal([]byte(line), &ev) == nil && ev.Event == "abc" && ev.Text != "" {
+			lastABC = ev.Text
+		}
+	}
+	if strings.TrimSpace(lastABC) != "" {
+		_ = os.WriteFile(dstPath, []byte(strings.TrimSpace(lastABC)+"\n"), 0o644)
+	}
+}
+
+func prettyTitle(id string) string {
+	s := id
+	for _, pfx := range []string{"studio_", "ace_"} {
+		s = strings.TrimPrefix(s, pfx)
+	}
+	parts := strings.Split(s, "_")
+	for i, p := range parts {
+		if len(p) > 0 {
+			parts[i] = strings.ToUpper(p[:1]) + p[1:]
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func fileExists(p string) bool {
+	if p == "" {
+		return false
+	}
+	if _, err := os.Stat(p); err == nil {
+		return true
+	}
+	_, err := exec.LookPath(p)
+	return err == nil
+}
+
+func dirExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.IsDir()
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	b, _ := json.Marshal(v)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_, _ = w.Write(b)
+}
+
+func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p := r.URL.Path
+	switch {
+	case p == "/" && r.Method == http.MethodGet:
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(indexHTML))
+	case p == "/api/health" && r.Method == http.MethodGet:
+		acePyOK := fileExists(s.cfg.AcePython)
+		aceModelsOK := dirExists(filepath.Join(s.cfg.AceModels, s.cfg.AceLMSubdir)) &&
+			dirExists(filepath.Join(s.cfg.AceModels, "dit")) &&
+			dirExists(filepath.Join(s.cfg.AceModels, "decoder"))
+		wxOK := s.cfg.WhisperXPython != "" && fileExists(s.cfg.WhisperXPython) && s.resolveScript("sync_lyrics.py") != ""
+		_, ffErr := exec.LookPath("ffmpeg")
+		videoOK := ffErr == nil && fileExists(s.cfg.VideoPython) && s.resolveScript("export_video.py") != ""
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":            acePyOK && aceModelsOK,
+			"music_dir":     s.cfg.MusicDir,
+			"track_count":   len(s.listTracks()),
+			"ace_python":    s.cfg.AcePython,
+			"ace_python_ok": acePyOK,
+			"ace_models":    s.cfg.AceModels,
+			"ace_models_ok": aceModelsOK,
+			"lm_backend":    s.cfg.AceLMBackend,
+			"lm_subdir":     s.cfg.AceLMSubdir,
+			"bits":          s.cfg.AceBits,
+			"whisperx_ok":   wxOK,
+			"video_ok":      videoOK,
+		})
+	case p == "/api/tracks" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{"tracks": s.listTracks()})
+	case p == "/api/jobs" && r.Method == http.MethodGet:
+		s.mu.Lock()
+		cp := make([]Job, 0, len(s.jobs))
+		for _, j := range s.jobs {
+			jj := *j
+			if jj.Status == "running" && !jj.started.IsZero() {
+				jj.ElapsedS = time.Since(jj.started).Seconds()
+			}
+			cp = append(cp, jj)
+		}
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"jobs": cp})
+	case p == "/api/generate" && r.Method == http.MethodPost:
+		var req struct {
+			Title     string  `json:"title"`
+			Style     string  `json:"style"`
+			Lyrics    string  `json:"lyrics"`
+			ABC       bool    `json:"abc"`
+			ScoreFrom string  `json:"score_from"`
+			Seed      int     `json:"seed"`
+			Duration  float64 `json:"duration"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		req.Style = strings.TrimSpace(req.Style)
+		if req.Style == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "style prompt is required"})
+			return
+		}
+		req.ScoreFrom = strings.TrimSpace(req.ScoreFrom)
+		if req.ScoreFrom != "" && (strings.Contains(req.ScoreFrom, "..") || strings.ContainsAny(req.ScoreFrom, "/\\")) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid score_from"})
+			return
+		}
+		if strings.TrimSpace(req.Title) == "" {
+			req.Title = "Untitled Track"
+		}
+		var rb [4]byte
+		_, _ = rand.Read(rb[:])
+		job := &Job{
+			ID:        hex.EncodeToString(rb[:]),
+			Title:     strings.TrimSpace(req.Title),
+			Style:     req.Style,
+			Lyrics:    req.Lyrics,
+			ABC:       req.ABC,
+			ScoreFrom: req.ScoreFrom,
+			Seed:      req.Seed,
+			Duration:  req.Duration,
+			Status:    "queued",
+			Stage:     "Queued...",
+		}
+		s.mu.Lock()
+		s.jobs = append([]*Job{job}, s.jobs...)
+		if len(s.jobs) > 20 {
+			s.jobs = s.jobs[:20]
+		}
+		s.mu.Unlock()
+		s.jobQueue <- job
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "job": job})
+	case p == "/api/export-video" && r.Method == http.MethodPost:
+		id := strings.TrimSpace(r.URL.Query().Get("id"))
+		if id == "" || strings.Contains(id, "..") || strings.ContainsAny(id, "/\\") {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid track id"})
+			return
+		}
+		trackDir := filepath.Join(s.cfg.MusicDir, id)
+		if _, err := os.Stat(filepath.Join(trackDir, "song.wav")); err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "track not found"})
+			return
+		}
+		mp4Path := filepath.Join(trackDir, "video.mp4")
+		if _, err := os.Stat(mp4Path); err == nil && r.URL.Query().Get("force") != "1" {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "video_url": "/video/" + id + "/video.mp4", "cached": true})
+			return
+		}
+		script := s.resolveScript("export_video.py")
+		if script == "" {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"error": "export_video.py not found next to binary or in --scripts-dir"})
+			return
+		}
+		s.mu.Lock()
+		if s.exporting[id] {
+			s.mu.Unlock()
+			writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "status": "exporting"})
+			return
+		}
+		s.exporting[id] = true
+		s.mu.Unlock()
+		defer func() {
+			s.mu.Lock()
+			delete(s.exporting, id)
+			s.mu.Unlock()
+		}()
+		out, err := exec.Command(s.cfg.VideoPython, script, trackDir).CombinedOutput()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": fmt.Sprintf("video export failed: %v: %s", err, strings.TrimSpace(string(out)))})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "video_url": "/video/" + id + "/video.mp4"})
+	case strings.HasPrefix(p, "/video/") && r.Method == http.MethodGet:
+		rel := strings.TrimPrefix(p, "/video/")
+		clean := filepath.Clean(rel)
+		if strings.HasPrefix(clean, "..") || strings.Contains(clean, ".."+string(os.PathSeparator)) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		full := filepath.Join(s.cfg.MusicDir, clean)
+		if !strings.HasSuffix(strings.ToLower(full), ".mp4") {
+			http.Error(w, "only mp4 allowed", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "video/mp4")
+		http.ServeFile(w, r, full)
+	case strings.HasPrefix(p, "/audio/") && r.Method == http.MethodGet:
+		rel := strings.TrimPrefix(p, "/audio/")
+		clean := filepath.Clean(rel)
+		if strings.HasPrefix(clean, "..") || strings.Contains(clean, ".."+string(os.PathSeparator)) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		full := filepath.Join(s.cfg.MusicDir, clean)
+		if !strings.HasSuffix(strings.ToLower(full), ".wav") {
+			http.Error(w, "only wav allowed", http.StatusForbidden)
+			return
+		}
+		http.ServeFile(w, r, full)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func envOr(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func envIntOr(key string, fallback int) int {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return fallback
+}
+
+func defaultAcePython() string {
+	if v := strings.TrimSpace(os.Getenv("ACE_PYTHON")); v != "" {
+		return v
+	}
+	home, _ := os.UserHomeDir()
+	for _, p := range []string{
+		filepath.Join(".venv", "bin", "python"),
+		filepath.Join(home, "venvs", "acemusic", "bin", "python"),
+	} {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return "python3"
+}
+
+func main() {
+	host := flag.String("host", envOr("MUSIC_STUDIO_HOST", "0.0.0.0"), "listen host")
+	port := flag.Int("port", envIntOr("MUSIC_STUDIO_PORT", 8360), "listen port")
+	musicDir := flag.String("music-dir", envOr("MUSIC_STUDIO_DIR", "./library"), "music library directory")
+	acePy := flag.String("ace-python", defaultAcePython(), "Python executable with acemusic installed")
+	aceModels := flag.String("ace-models", envOr("ACE_MODELS_DIR", "./models/ace-music-flash"), "ACE Music v1 Flash weights directory (containing lm-int4/, dit/, decoder/)")
+	aceLMBackend := flag.String("lm-backend", envOr("ACE_LM_BACKEND", "nanovllm"), "ACE LM backend (nanovllm | vllm | pytorch)")
+	aceBits := flag.String("bits", envOr("ACE_BITS", "4"), "ACE LM quantization bits (4 | 8 | 0 for unquantized)")
+	aceLMSubdir := flag.String("lm-subdir", envOr("ACE_LM_SUBDIR", "lm-int4"), "LM weights subdirectory inside --ace-models")
+	whisperxPy := flag.String("whisperx-python", envOr("WHISPERX_PYTHON", ""), "optional Python executable with whisperx for automatic lyric sync")
+	videoPy := flag.String("video-python", envOr("VIDEO_PYTHON", "python3"), "Python executable with numpy + Pillow for MP4 video export")
+	scriptsDir := flag.String("scripts-dir", envOr("MUSIC_STUDIO_SCRIPTS_DIR", ""), "optional directory containing sync_lyrics.py and export_video.py")
+	flag.Parse()
+
+	absMusic, err := filepath.Abs(*musicDir)
+	if err == nil {
+		*musicDir = absMusic
+	}
+	_ = os.MkdirAll(*musicDir, 0o755)
+
+	studio := NewStudio(Config{
+		MusicDir:       *musicDir,
+		AcePython:      *acePy,
+		AceModels:      *aceModels,
+		AceLMBackend:   *aceLMBackend,
+		AceBits:        *aceBits,
+		AceLMSubdir:    *aceLMSubdir,
+		WhisperXPython: *whisperxPy,
+		VideoPython:    *videoPy,
+		ScriptsDir:     *scriptsDir,
+	})
+	srv := &http.Server{
+		Addr:              fmt.Sprintf("%s:%d", *host, *port),
+		Handler:           studio,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	fmt.Fprintf(os.Stderr, "[spark-music-studio] listening on http://%s:%d (library=%s)\n", *host, *port, *musicDir)
+	log.Fatal(srv.ListenAndServe())
+}

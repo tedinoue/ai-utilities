@@ -14,6 +14,7 @@ Rather than scattering dozens of tiny single-purpose repositories across GitHub,
 |---|---|---|---|
 | [`ingress-sanitize/`](ingress-sanitize/) | Go (stdlib) + Python bridge | Strips invisible Unicode prompt-injection steganography (Tags, Variation Selectors Supplement, BiDi overrides, zero-width controls) and hidden HTML/CSS elements from untrusted text before it enters an LLM context. Runs as a CLI, JSON filter, or loopback HTTP daemon. | [README](ingress-sanitize/README.md) · [Whitepaper](ingress-sanitize/WHITEPAPER.md) |
 | [`egress-redactor/`](egress-redactor/) | Python (stdlib) | Redacts high-confidence secrets (API keys, private keys, JWTs, bearer tokens, and custom local tokens) from non-streaming JSON and live OpenAI/Anthropic SSE streams — including secrets split across arbitrary chunk boundaries, reasoning traces, and tool-call arguments. | [README](egress-redactor/README.md) · [Whitepaper](egress-redactor/WHITEPAPER.md) |
+| [`spark-music-studio/`](spark-music-studio/) | Go (stdlib) + optional Python | Lightweight local web studio for ACE Music v1 Flash: single static Go binary with embedded 3-pane UI, zero idle VRAM, melody-preserving ABC-score remixing, optional WhisperX global-DP lyric sync, and 720p 3D waveform MP4 export with closed captions. | [README](spark-music-studio/README.md) · [Whitepaper](spark-music-studio/WHITEPAPER.md) |
 
 ## Design principles
 

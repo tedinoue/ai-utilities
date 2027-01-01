@@ -1,0 +1,691 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spark Music Studio — ACE Flash</title>
+<style>
+  :root {
+    --bg: #0c0c0f;
+    --panel: #141419;
+    --card: #1b1b22;
+    --card-hover: #23232d;
+    --border: #2a2a36;
+    --text: #f2f2f6;
+    --dim: #9696a8;
+    --accent: #ff4d79;
+    --accent2: #ff8c42;
+    --grad: linear-gradient(135deg, #ff4d79, #ff8c42);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  header {
+    height: 54px;
+    padding: 0 20px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--panel);
+    flex-shrink: 0;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; letter-spacing: -0.02em; }
+  .brand-dot { width: 26px; height: 26px; border-radius: 8px; background: var(--grad); display: grid; place-items: center; font-size: 14px; }
+  .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #262633; color: var(--dim); font-weight: 500; }
+
+  .workspace {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 350px 1fr 390px;
+    min-height: 0;
+  }
+  @media (max-width: 1150px) {
+    .workspace { grid-template-columns: 310px 1fr 320px; }
+  }
+  @media (max-width: 860px) {
+    .workspace { grid-template-columns: 1fr; overflow-y: auto; }
+  }
+
+  .sidebar {
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    padding: 16px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  label { display: block; font-size: 11px; font-weight: 600; color: var(--dim); margin-bottom: 5px; text-transform: uppercase; letter-spacing: 0.04em; }
+  input[type="text"], input[type="number"], textarea {
+    width: 100%;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    color: var(--text);
+    padding: 9px 11px;
+    font: inherit;
+    outline: none;
+    transition: border-color .15s;
+  }
+  input:focus, textarea:focus { border-color: var(--accent); }
+  textarea { resize: vertical; }
+  .chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+  .chip {
+    font-size: 11px; padding: 3px 8px; border-radius: 999px;
+    background: var(--card); border: 1px solid var(--border); color: var(--dim);
+    cursor: pointer; transition: all .15s;
+  }
+  .chip:hover { color: var(--text); border-color: var(--accent); }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .toggle-row {
+    display: flex; align-items: center; justify-content: space-between;
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 8px 11px;
+  }
+  .toggle-row span { font-size: 13px; color: var(--text); }
+  .toggle-row small { display: block; font-size: 11px; color: var(--dim); }
+  .create-btn {
+    width: 100%; border: none; border-radius: 12px; padding: 12px;
+    background: var(--grad); color: #fff; font-weight: 700; font-size: 15px;
+    cursor: pointer; transition: opacity .15s, transform .1s;
+  }
+  .create-btn:hover { opacity: 0.94; }
+  .create-btn:active { transform: scale(0.99); }
+  .create-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  .main { padding: 18px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+  .section-hdr { display: flex; align-items: center; justify-content: space-between; }
+  .section-hdr h2 { font-size: 15px; font-weight: 700; }
+  .job-card {
+    background: linear-gradient(135deg, rgba(255,77,121,0.12), rgba(255,140,66,0.08));
+    border: 1px solid rgba(255,77,121,0.4);
+    border-radius: 12px;
+    padding: 12px 14px;
+  }
+  .job-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; }
+  .job-stage { font-size: 12px; color: #ffb3c6; font-weight: 600; }
+  .job-log { font: 11px/1.4 ui-monospace, monospace; color: var(--dim); max-height: 64px; overflow-y: auto; margin-top: 5px; }
+
+  .track-list { display: flex; flex-direction: column; gap: 8px; }
+  .track {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 11px 13px;
+    display: grid;
+    grid-template-columns: 42px 1fr auto;
+    gap: 12px;
+    align-items: center;
+    cursor: pointer;
+    transition: background .15s, border-color .15s;
+  }
+  .track:hover { background: var(--card-hover); }
+  .track.active { border-color: var(--accent); background: #221c27; }
+  .play-btn {
+    width: 40px; height: 40px; border-radius: 50%; border: none;
+    background: var(--grad); color: #fff; font-size: 15px; cursor: pointer;
+    display: grid; place-items: center; flex-shrink: 0;
+  }
+  .track-title { font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .track-style { font-size: 12px; color: var(--dim); margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .track-meta { text-align: right; font-size: 12px; color: var(--dim); display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
+  .track-actions { display: flex; gap: 6px; }
+  .icon-btn {
+    background: var(--panel); border: 1px solid var(--border); color: var(--dim);
+    border-radius: 7px; padding: 3px 8px; font-size: 11px; cursor: pointer; text-decoration: none;
+  }
+  .icon-btn:hover { color: var(--text); border-color: var(--dim); }
+
+  /* Right Lyrics & Now Playing Panel */
+  .lyrics-pane {
+    background: var(--panel);
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .lp-head {
+    padding: 16px 18px 12px;
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .lp-title { font-size: 16px; font-weight: 700; margin-bottom: 4px; }
+  .lp-style { font-size: 12px; color: var(--dim); line-height: 1.4; max-height: 54px; overflow-y: auto; }
+  .lp-controls { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; font-size: 11px; color: var(--dim); }
+  .lp-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 18px 20px 60px;
+    scroll-behavior: smooth;
+  }
+  .lp-empty {
+    color: var(--dim);
+    text-align: center;
+    margin-top: 60px;
+    font-size: 13px;
+    line-height: 1.6;
+  }
+  .lyr-sec {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--accent2);
+    margin: 18px 0 6px;
+  }
+  .lyr-sec:first-child { margin-top: 0; }
+  .lyr-line {
+    font-size: 16px;
+    line-height: 1.6;
+    padding: 4px 10px;
+    margin: 2px -10px;
+    border-radius: 8px;
+    border-left: 3px solid transparent;
+    color: #b8b8ca;
+    cursor: pointer;
+    transition: all .18s ease;
+  }
+  .lyr-line:hover { background: rgba(255,255,255,0.04); color: var(--text); }
+  .lyr-line.past { color: #6e6e82; }
+  .lyr-line.near {
+    color: #e2e2ee;
+    background: rgba(255,77,121,0.07);
+    border-left-color: rgba(255,77,121,0.35);
+  }
+  .lyr-line.current {
+    color: #ffffff;
+    font-weight: 600;
+    background: linear-gradient(90deg, rgba(255,77,121,0.22), rgba(255,140,66,0.06));
+    border-left-color: var(--accent);
+    transform: translateX(2px);
+  }
+
+  .player {
+    height: 76px;
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+    padding: 0 22px;
+    display: grid;
+    grid-template-columns: 260px 1fr 180px;
+    align-items: center;
+    gap: 20px;
+    flex-shrink: 0;
+  }
+  .p-info { overflow: hidden; }
+  .p-title { font-weight: 700; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .p-sub { font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .p-center { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .p-controls { display: flex; align-items: center; gap: 14px; }
+  .p-play { width: 36px; height: 36px; border-radius: 50%; border: none; background: #fff; color: #000; font-size: 14px; cursor: pointer; font-weight: 700; }
+  .p-bar { width: 100%; display: flex; align-items: center; gap: 10px; font-size: 11px; color: var(--dim); }
+  input[type="range"] { flex: 1; accent-color: var(--accent); cursor: pointer; }
+  .p-right { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="brand-dot">♪</div>
+    <span>Spark Music Studio</span>
+    <span class="badge">ACE Music v1 Flash · 48 kHz Stereo · Local GPU</span>
+  </div>
+  <span class="badge" id="libCount">Loading library...</span>
+</header>
+
+<div class="workspace">
+  <aside class="sidebar">
+    <div>
+      <label>Song Title</label>
+      <input type="text" id="title" placeholder="e.g. Midnight Signal">
+    </div>
+    <div>
+      <label>Style of Music</label>
+      <textarea id="style" rows="4" placeholder="Genre, instruments, mood, BPM, vocal style..."></textarea>
+      <div class="chips" id="styleChips"></div>
+    </div>
+    <div>
+      <label>Lyrics</label>
+      <div class="chips" style="margin-bottom:6px;margin-top:0">
+        <span class="chip" onclick="ins('[intro]\n')">+ [intro]</span>
+        <span class="chip" onclick="ins('[verse]\n')">+ [verse]</span>
+        <span class="chip" onclick="ins('[chorus]\n')">+ [chorus]</span>
+        <span class="chip" onclick="ins('[bridge]\n')">+ [bridge]</span>
+        <span class="chip" onclick="ins('[outro]\n')">+ [outro]</span>
+      </div>
+      <textarea id="lyrics" rows="9" placeholder="[verse]&#10;Write your lyrics here (or leave blank for instrumental)..."></textarea>
+    </div>
+    <div class="toggle-row" id="keepMelodyBox" style="display:none;border-color:rgba(255,77,121,0.55);background:rgba(255,77,121,0.09)">
+      <div>
+        <span>🎼 Keep original melody</span>
+        <small id="keepMelodySrc">Using saved ABC score</small>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <input type="checkbox" id="keepMelody" checked style="width:18px;height:18px;accent-color:var(--accent)">
+        <button class="icon-btn" onclick="clearScoreLock()" title="Detach score">×</button>
+      </div>
+    </div>
+    <div class="toggle-row">
+      <div>
+        <span>ABC Musical Score Planning</span>
+        <small>Composes melody &amp; chords before audio</small>
+      </div>
+      <input type="checkbox" id="abc" checked style="width:18px;height:18px;accent-color:var(--accent)">
+    </div>
+    <div class="row">
+      <div>
+        <label>Duration (sec)</label>
+        <input type="number" id="duration" placeholder="Auto" min="15" max="600">
+      </div>
+      <div>
+        <label>Seed</label>
+        <input type="number" id="seed" placeholder="Random">
+      </div>
+    </div>
+    <button class="create-btn" id="createBtn" onclick="createSong()">✦ Create Song</button>
+  </aside>
+
+  <main class="main">
+    <div id="jobsWrap"></div>
+    <div class="section-hdr">
+      <h2>Library</h2>
+      <button class="icon-btn" onclick="loadAll()">Refresh</button>
+    </div>
+    <div class="track-list" id="trackList"></div>
+  </main>
+
+  <aside class="lyrics-pane">
+    <div class="lp-head">
+      <div class="lp-title" id="lpTitle">Lyrics</div>
+      <div class="lp-style" id="lpStyle">Click any track to view lyrics and follow along as it plays.</div>
+      <div class="lp-controls">
+        <span id="lpSyncBadge">Click any line to seek</span>
+        <label style="display:inline-flex;align-items:center;gap:5px;margin:0;text-transform:none;cursor:pointer">
+          <input type="checkbox" id="autoScroll" checked style="accent-color:var(--accent)"> Auto-scroll
+        </label>
+      </div>
+    </div>
+    <div class="lp-body" id="lpBody">
+      <div class="lp-empty">Select a song from the Library to see its lyrics here.<br>The active line highlights automatically as the track plays.</div>
+    </div>
+  </aside>
+</div>
+
+<footer class="player">
+  <div class="p-info">
+    <div class="p-title" id="pTitle">Select a track to play</div>
+    <div class="p-sub" id="pSub">48 kHz lossless WAV streaming</div>
+  </div>
+  <div class="p-center">
+    <div class="p-controls">
+      <button class="p-play" id="pPlayBtn" onclick="togglePlay()">▶</button>
+    </div>
+    <div class="p-bar">
+      <span id="pCur">0:00</span>
+      <input type="range" id="pSeek" min="0" max="100" value="0" step="0.1">
+      <span id="pDur">0:00</span>
+    </div>
+  </div>
+  <div class="p-right">
+    <span style="font-size:12px;color:var(--dim)">🔊</span>
+    <input type="range" id="pVol" min="0" max="1" step="0.02" value="0.9" style="max-width:90px">
+    <a class="icon-btn" id="pDl" href="#" download style="display:none">WAV ↓</a>
+  </div>
+</footer>
+
+<audio id="audio"></audio>
+<script>
+const PRESETS = [
+  ["1960s Acoustic Folk", "1960s Greenwich Village acoustic folk ballad, 88 BPM, clear gentle male tenor-baritone vocals with close two-part harmonies, delicate fingerpicked acoustic guitar arpeggios, warm chamber reverb, no drums"],
+  ["Atmospheric Electronica", "Cinematic atmospheric electronica soundtrack, 118 BPM, shimmering analog arpeggios, deep warm sub-bass, crisp minimal percussion, lush synth pads, airy expressive female vocals"],
+  ["Dark Cabaret Alt-Rock", "Indie alternative rock with dark cabaret grit, 108 BPM, smoky expressive alto vocal, warm overdriven electric guitar, crisp live drums, Rhodes piano and cello bridge"],
+  ["Latin Bolero-Folk", "Modern intimate Latin bolero-folk, 84 BPM, nylon-string Spanish guitar fingerpicking, warm upright bass, brushed cajon, muted trumpet bridge, husky bilingual alto vocal"],
+  ["Late-Night Jazz Noir", "Smoky late-night jazz noir, 76 BPM, warm Rhodes electric piano, walking upright bass, brushed snare, melancholic muted trumpet solo, intimate vinyl warmth"],
+  ["Orchestral Sci-Fi Score", "Sweeping cinematic orchestral sci-fi film score, 96 BPM, lush strings, French horns, delicate piano motif, pulsing analog synth undertone, instrumental"]
+];
+
+const chipsEl = document.getElementById('styleChips');
+PRESETS.forEach(([name, prompt]) => {
+  const c = document.createElement('span');
+  c.className = 'chip';
+  c.textContent = name;
+  c.onclick = () => { document.getElementById('style').value = prompt; };
+  chipsEl.appendChild(c);
+});
+
+function ins(tag) {
+  const ta = document.getElementById('lyrics');
+  const start = ta.selectionStart;
+  ta.value = ta.value.slice(0, start) + tag + ta.value.slice(ta.selectionEnd);
+  ta.focus();
+  ta.selectionStart = ta.selectionEnd = start + tag.length;
+}
+
+const audio = document.getElementById('audio');
+let tracks = [];
+let currentId = null;
+let lyricTimeline = []; // [{el, start, end}]
+let lyricIsSynced = false;
+let activeLineIdx = -1;
+
+function fmt(s) {
+  if (!isFinite(s) || s <= 0) return '0:00';
+  const m = Math.floor(s / 60);
+  const sec = Math.floor(s % 60);
+  return m + ':' + String(sec).padStart(2, '0');
+}
+
+function esc(s) {
+  return String(s || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+
+// Build lyric timeline: uses exact WhisperX audio-aligned sync.json when present,
+// otherwise falls back to weighted pacing with a 3-line highlight window.
+function renderLyricsPanel(track) {
+  document.getElementById('lpTitle').textContent = track.title;
+  document.getElementById('lpStyle').textContent = track.style || track.engine;
+  const body = document.getElementById('lpBody');
+  lyricTimeline = [];
+  activeLineIdx = -1;
+  const syncMap = (track.sync && track.sync.length) ? track.sync : null;
+  lyricIsSynced = Boolean(syncMap);
+  const badge = document.getElementById('lpSyncBadge');
+  badge.innerHTML = lyricIsSynced
+    ? '<span style="color:#4ade80;font-weight:600">✓ Audio-synced</span> · click any line to seek'
+    : 'Estimated timing (3-line window) · click to seek';
+
+  const raw = (track.lyrics || '').trim();
+  if (!raw) {
+    body.innerHTML = '<div class="lp-empty">Instrumental / no lyrics recorded for this track.</div>';
+    return;
+  }
+
+  const lines = raw.split(/\r?\n/);
+  const items = [];
+  let hasIntro = false, hasOutro = false;
+  let totalWeight = 0;
+
+  for (const ln of lines) {
+    const t = ln.trim();
+    if (!t) continue;
+    if (/^\[.+\]$/.test(t)) {
+      const tag = t.slice(1, -1).toLowerCase();
+      if (tag === 'intro') hasIntro = true;
+      if (tag === 'outro') hasOutro = true;
+      items.push({ type: 'sec', text: tag, pause: 2.5 });
+      totalWeight += 2.5;
+    } else {
+      const w = Math.max(8, t.replace(/[^a-zA-Z0-9\u00C0-\u024F]/g, '').length * 0.45 + 6);
+      items.push({ type: 'line', text: t, weight: w });
+      totalWeight += w;
+    }
+  }
+
+  const dur = (audio.duration && isFinite(audio.duration)) ? audio.duration : (track.duration_sec || 180);
+  const introPad = hasIntro ? Math.min(18, dur * 0.08) : Math.min(8, dur * 0.04);
+  const outroPad = hasOutro ? Math.min(14, dur * 0.06) : Math.min(10, dur * 0.05);
+  const vocalSpan = Math.max(10, dur - introPad - outroPad);
+
+  body.innerHTML = '';
+  let acc = 0;
+  let lineIdx = 0;
+  for (const it of items) {
+    if (it.type === 'sec') {
+      const h = document.createElement('div');
+      h.className = 'lyr-sec';
+      h.textContent = it.text;
+      body.appendChild(h);
+      acc += it.pause;
+    } else {
+      let start, end;
+      if (syncMap && lineIdx < syncMap.length) {
+        start = syncMap[lineIdx].start;
+        end = syncMap[lineIdx].end;
+      } else {
+        start = introPad + (acc / totalWeight) * vocalSpan;
+        acc += it.weight;
+        end = introPad + (acc / totalWeight) * vocalSpan;
+      }
+      lineIdx++;
+      const div = document.createElement('div');
+      div.className = 'lyr-line';
+      div.textContent = it.text;
+      div.title = 'Jump to ' + fmt(start);
+      div.onclick = () => {
+        if (audio.src) {
+          audio.currentTime = Math.max(0, start);
+          if (audio.paused) audio.play();
+        }
+      };
+      body.appendChild(div);
+      lyricTimeline.push({ el: div, start, end });
+    }
+  }
+  body.scrollTop = 0;
+  updateLyricHighlight();
+}
+
+function updateLyricHighlight() {
+  if (!lyricTimeline.length) return;
+  const t = audio.currentTime || 0;
+  let idx = -1;
+  for (let i = 0; i < lyricTimeline.length; i++) {
+    if (t >= lyricTimeline[i].start && t < lyricTimeline[i].end) {
+      idx = i;
+      break;
+    }
+    if (t >= lyricTimeline[i].end) idx = i;
+  }
+  if (idx === activeLineIdx) return;
+  activeLineIdx = idx;
+  for (let i = 0; i < lyricTimeline.length; i++) {
+    const el = lyricTimeline[i].el;
+    el.classList.toggle('current', i === idx);
+    el.classList.toggle('near', !lyricIsSynced && idx >= 0 && Math.abs(i - idx) === 1);
+    el.classList.toggle('past', idx >= 0 && i < idx - (lyricIsSynced ? 0 : 1));
+  }
+  if (idx >= 0 && document.getElementById('autoScroll').checked) {
+    lyricTimeline[idx].el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+}
+
+function selectTrack(id, autoplay) {
+  const t = tracks.find(x => x.id === id);
+  if (!t) return;
+  if (currentId === id) {
+    if (autoplay) togglePlay();
+    return;
+  }
+  currentId = id;
+  audio.src = t.audio_url;
+  document.getElementById('pTitle').textContent = t.title;
+  document.getElementById('pSub').textContent = t.engine + (t.style ? ' · ' + t.style : '');
+  const dl = document.getElementById('pDl');
+  dl.href = t.audio_url;
+  dl.download = t.title.replace(/[^a-z0-9_-]+/gi, '_') + '.wav';
+  dl.style.display = 'inline-block';
+  renderLyricsPanel(t);
+  if (autoplay) audio.play();
+  renderTracks();
+}
+
+function togglePlay() {
+  if (!audio.src) return;
+  if (audio.paused) audio.play(); else audio.pause();
+}
+
+audio.onloadedmetadata = () => {
+  const t = tracks.find(x => x.id === currentId);
+  if (t) renderLyricsPanel(t);
+};
+audio.onplay = () => { document.getElementById('pPlayBtn').textContent = '⏸'; renderTracks(); };
+audio.onpause = () => { document.getElementById('pPlayBtn').textContent = '▶'; renderTracks(); };
+audio.ontimeupdate = () => {
+  document.getElementById('pCur').textContent = fmt(audio.currentTime);
+  if (audio.duration) {
+    document.getElementById('pDur').textContent = fmt(audio.duration);
+    document.getElementById('pSeek').value = (audio.currentTime / audio.duration) * 100;
+  }
+  updateLyricHighlight();
+};
+document.getElementById('pSeek').oninput = (e) => {
+  if (audio.duration) audio.currentTime = (e.target.value / 100) * audio.duration;
+  updateLyricHighlight();
+};
+document.getElementById('pVol').oninput = (e) => { audio.volume = parseFloat(e.target.value); };
+
+let scoreFromId = '';
+
+function clearScoreLock() {
+  scoreFromId = '';
+  document.getElementById('keepMelodyBox').style.display = 'none';
+}
+
+function reuseTrack(id, ev) {
+  if (ev) ev.stopPropagation();
+  const t = tracks.find(x => x.id === id);
+  if (!t) return;
+  document.getElementById('title').value = t.title + ' (Remix)';
+  if (t.style) document.getElementById('style').value = t.style;
+  if (t.lyrics) document.getElementById('lyrics').value = t.lyrics;
+  if (t.has_score) {
+    scoreFromId = t.id;
+    document.getElementById('keepMelodySrc').textContent = 'ABC score from "' + t.title + '"';
+    document.getElementById('keepMelody').checked = true;
+    document.getElementById('keepMelodyBox').style.display = 'flex';
+  } else {
+    clearScoreLock();
+  }
+}
+
+async function exportVideo(id, btn, ev) {
+  if (ev) ev.stopPropagation();
+  const t = tracks.find(x => x.id === id);
+  if (!t) return;
+  if (t.video_url) {
+    const a = document.createElement('a');
+    a.href = t.video_url;
+    a.download = t.title.replace(/[^a-z0-9_-]+/gi, '_') + '.mp4';
+    a.click();
+    return;
+  }
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Rendering...';
+  try {
+    const res = await fetch('/api/export-video?id=' + encodeURIComponent(id), { method: 'POST' });
+    const d = await res.json();
+    if (!res.ok || !d.video_url) {
+      alert(d.error || 'Video export failed');
+      btn.textContent = orig;
+      return;
+    }
+    t.video_url = d.video_url;
+    btn.textContent = 'MP4 ↓';
+    const a = document.createElement('a');
+    a.href = d.video_url;
+    a.download = t.title.replace(/[^a-z0-9_-]+/gi, '_') + '.mp4';
+    a.click();
+  } catch (e) {
+    alert('Export error: ' + e);
+    btn.textContent = orig;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderTracks() {
+  document.getElementById('libCount').textContent = tracks.length + ' tracks';
+  const list = document.getElementById('trackList');
+  list.innerHTML = tracks.map(t => {
+    const active = t.id === currentId;
+    const playing = active && !audio.paused;
+    return `<div class="track ${active ? 'active' : ''}" onclick="selectTrack('${esc(t.id)}', true)">
+      <button class="play-btn" onclick="event.stopPropagation(); selectTrack('${esc(t.id)}', true)">${playing ? '⏸' : '▶'}</button>
+      <div>
+        <div class="track-title">${esc(t.title)} <span class="badge">${esc(t.engine)}</span>${t.has_score ? ' <span class="badge" title="Saved ABC score available for melody-preserving remix">🎼 ABC</span>' : ''}</div>
+        <div class="track-style">${esc(t.style || 'Local Spark render')}</div>
+      </div>
+      <div class="track-meta">
+        <div>${fmt(t.duration_sec)} · ${t.size_mb.toFixed(1)} MB</div>
+        <div class="track-actions">
+          <button class="icon-btn" onclick="reuseTrack('${esc(t.id)}', event)">Remix</button>
+          <button class="icon-btn" onclick="exportVideo('${esc(t.id)}', this, event)">${t.video_url ? 'MP4 ↓' : 'Video 🎬'}</button>
+          <a class="icon-btn" href="${esc(t.audio_url)}" download="${esc(t.id)}.wav" onclick="event.stopPropagation()">WAV ↓</a>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function createSong() {
+  const style = document.getElementById('style').value.trim();
+  if (!style) { alert('Enter a Style of Music prompt first.'); return; }
+  const btn = document.getElementById('createBtn');
+  btn.disabled = true;
+  try {
+    const dur = parseFloat(document.getElementById('duration').value) || 0;
+    const seed = parseInt(document.getElementById('seed').value, 10) || 0;
+    const useScore = scoreFromId && document.getElementById('keepMelody').checked ? scoreFromId : '';
+    const res = await fetch('/api/generate', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        title: document.getElementById('title').value.trim() || 'Untitled Track',
+        style,
+        lyrics: document.getElementById('lyrics').value,
+        abc: document.getElementById('abc').checked,
+        score_from: useScore,
+        duration: dur,
+        seed
+      })
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      alert(err.error || 'Failed to queue song');
+    }
+    await pollJobs();
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+let lastDoneCount = 0;
+async function pollJobs() {
+  const r = await fetch('/api/jobs');
+  const d = await r.json();
+  const jobs = d.jobs || [];
+  const active = jobs.filter(j => j.status === 'running' || j.status === 'queued' || j.status === 'error');
+  const doneCount = jobs.filter(j => j.status === 'done').length;
+  if (doneCount > lastDoneCount) { lastDoneCount = doneCount; await loadTracks(); }
+  document.getElementById('jobsWrap').innerHTML = active.map(j => `
+    <div class="job-card">
+      <div class="job-top">
+        <strong>${esc(j.title)}</strong>
+        <span class="job-stage">${esc(j.stage)} ${j.elapsed_s ? '(' + j.elapsed_s.toFixed(0) + 's)' : ''}</span>
+      </div>
+      ${j.error ? `<div style="color:#ff7b7b;font-size:12px">${esc(j.error)}</div>` : ''}
+      ${(j.logs && j.logs.length) ? `<div class="job-log">${esc(j.logs.slice(-4).join('\n'))}</div>` : ''}
+    </div>
+  `).join('');
+}
+
+async function loadTracks() {
+  const r = await fetch('/api/tracks');
+  const d = await r.json();
+  tracks = d.tracks || [];
+  renderTracks();
+}
+
+async function loadAll() { await Promise.all([loadTracks(), pollJobs()]); }
+loadAll();
+setInterval(pollJobs, 2500);
+</script>
+</body>
+</html>

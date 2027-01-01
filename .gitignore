@@ -1,12 +1,17 @@
 # Compiled binaries
 ingress-sanitize/ingress-sanitize
+spark-music-studio/spark-music-studio
 *.exe
 *.out
+
+# Local runtime data
+spark-music-studio/library/
+spark-music-studio/models/
 
 # Python
 __pycache__/
 *.py[cod]
-.venv/
+.venv*/
 
 # OS / editor
 .DS_Store
