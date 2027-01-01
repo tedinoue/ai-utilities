@@ -9,9 +9,27 @@ JSON result line per job on stdout, and exits cleanly (freeing 100% VRAM) when s
 
 import argparse
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
+
+# Single-GPU NVIDIA anti-thrash: pause LM decode during DiT window synthesis
+# so concurrent CUDA contexts do not contend (3-5x real-world speedup).
+os.environ.setdefault("ACEMUSIC_LOW_VRAM", "1")
+
+# Auto-enable sibling ../ace-turbo (or ACE_TURBO_DIR) if libace_turbo.so is built.
+if os.environ.get("ACE_TURBO", "").lower() not in ("0", "false", "off"):
+    _turbo_dir = Path(
+        os.environ.get("ACE_TURBO_DIR")
+        or (Path(__file__).resolve().parent.parent / "ace-turbo")
+    )
+    if (_turbo_dir / "libace_turbo.so").is_file():
+        os.environ.setdefault("ACE_TURBO", "1")
+        _td = str(_turbo_dir)
+        _pp = os.environ.get("PYTHONPATH", "")
+        if _td not in _pp.split(os.pathsep):
+            os.environ["PYTHONPATH"] = f"{_td}{os.pathsep}{_pp}" if _pp else _td
 
 from acemusic.audio_output import committed_pcm, write_wav
 from acemusic.backend import add_model_arguments, worker_commands
