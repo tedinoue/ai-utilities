@@ -64,7 +64,7 @@
     gap: 12px;
   }
   label { display: block; font-size: 11px; font-weight: 600; color: var(--dim); margin-bottom: 5px; text-transform: uppercase; letter-spacing: 0.04em; }
-  input[type="text"], input[type="number"], textarea {
+  input[type="text"], input[type="number"], textarea, select {
     width: 100%;
     background: var(--bg);
     border: 1px solid var(--border);
@@ -244,6 +244,13 @@
     <div style="display:flex;align-items:center;justify-content:space-between">
       <span style="font-size:13px;font-weight:700;letter-spacing:-0.01em">Create</span>
       <button class="icon-btn" onclick="resetCreateForm()" title="Clear form and start a fresh song">+ New Song</button>
+    </div>
+    <div id="engineRow" style="display:none">
+      <label>Engine</label>
+      <select id="engine" onchange="onEngineChange()">
+        <option value="ace">ACE Music v1 Flash (Apache 2.0 · ~10 GB VRAM)</option>
+        <option value="groova">GroovaMusic FP8 CUDA (6–8 GB VRAM · research)</option>
+      </select>
     </div>
     <div>
       <label>Song Title</label>
@@ -631,12 +638,12 @@ async function deleteTrack(id, ev) {
       audio.pause();
       audio.removeAttribute('src');
       currentId = null;
-      document.getElementById('pTitle').textContent = 'Select a track';
-      document.getElementById('pSub').textContent = 'Ready';
+      document.getElementById('pTitle').textContent = 'Select a track to play';
+      document.getElementById('pSub').textContent = '48 kHz lossless WAV streaming';
       document.getElementById('pDl').style.display = 'none';
-      document.getElementById('lyrTitle').textContent = 'Lyrics';
-      document.getElementById('lyrSub').textContent = 'Select a track to follow along';
-      document.getElementById('lyrBody').innerHTML = '<div class="lyr-empty">Click any track in the library to view its lyrics and follow along as it plays.</div>';
+      document.getElementById('lpTitle').textContent = 'Lyrics';
+      document.getElementById('lpStyle').textContent = 'Click any track to view lyrics and follow along as it plays.';
+      document.getElementById('lpBody').innerHTML = '<div class="lp-empty">Select a song from the Library to see its lyrics here.</div>';
       lyricTimeline = [];
     }
     if (scoreFromId === id) clearScoreLock();
@@ -672,6 +679,15 @@ function renderTracks() {
   }).join('');
 }
 
+function onEngineChange() {
+  const eng = document.getElementById('engine').value;
+  if (eng === 'groova') {
+    document.getElementById('keepMelodyBox').style.display = 'none';
+  } else if (scoreFromId) {
+    document.getElementById('keepMelodyBox').style.display = 'flex';
+  }
+}
+
 async function createSong() {
   const style = document.getElementById('style').value.trim();
   if (!style) { alert('Enter a Style of Music prompt first.'); return; }
@@ -680,12 +696,14 @@ async function createSong() {
   try {
     const dur = parseFloat(document.getElementById('duration').value) || 0;
     const seed = parseInt(document.getElementById('seed').value, 10) || 0;
-    const useScore = scoreFromId && document.getElementById('keepMelody').checked ? scoreFromId : '';
+    const eng = document.getElementById('engine').value || 'ace';
+    const useScore = eng === 'ace' && scoreFromId && document.getElementById('keepMelody').checked ? scoreFromId : '';
     const res = await fetch('/api/generate', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
         title: document.getElementById('title').value.trim() || 'Untitled Track',
+        engine: eng,
         style,
         lyrics: document.getElementById('lyrics').value,
         abc: document.getElementById('abc').checked,
@@ -731,7 +749,20 @@ async function loadTracks() {
   renderTracks();
 }
 
-async function loadAll() { await Promise.all([loadTracks(), pollJobs()]); }
+async function loadHealth() {
+  try {
+    const r = await fetch('/api/health');
+    const h = await r.json();
+    const sel = document.getElementById('engine');
+    if (h.default_engine) sel.value = h.default_engine;
+    const engs = h.engines || {};
+    if (engs.groova || h.default_engine === 'groova') {
+      document.getElementById('engineRow').style.display = 'block';
+    }
+  } catch (_) {}
+}
+
+async function loadAll() { await Promise.all([loadHealth(), loadTracks(), pollJobs()]); }
 loadAll();
 setInterval(pollJobs, 2500);
 </script>

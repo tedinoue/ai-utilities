@@ -53,6 +53,7 @@ type TrackMeta struct {
 type Job struct {
 	ID        string   `json:"id"`
 	Title     string   `json:"title"`
+	Engine    string   `json:"engine"` // ace | groova
 	Style     string   `json:"style"`
 	Lyrics    string   `json:"lyrics"`
 	ABC       bool     `json:"abc"`
@@ -71,11 +72,16 @@ type Job struct {
 
 type Config struct {
 	MusicDir       string
+	DefaultEngine  string // ace | groova
 	AcePython      string
 	AceModels      string
 	AceLMBackend   string
 	AceBits        string
 	AceLMSubdir    string
+	GroovaPython   string
+	GroovaModels   string
+	GroovaRepo     string
+	GroovaScript   string
 	WhisperXPython string
 	VideoPython    string
 	ScriptsDir     string
@@ -167,7 +173,47 @@ func (s *Studio) resolveScript(name string) string {
 	return ""
 }
 
+func (s *Studio) resolveGroovaScript() string {
+	if s.cfg.GroovaScript != "" {
+		if st, err := os.Stat(s.cfg.GroovaScript); err == nil && !st.IsDir() {
+			return s.cfg.GroovaScript
+		}
+		return ""
+	}
+	candidates := []string{}
+	if exe, err := os.Executable(); err == nil {
+		d := filepath.Dir(exe)
+		candidates = append(candidates,
+			filepath.Join(d, "run_groova_fp8.py"),
+			filepath.Join(d, "..", "groova-dit-fp8", "run_groova_fp8.py"),
+		)
+	}
+	if wd, err := os.Getwd(); err == nil {
+		candidates = append(candidates,
+			filepath.Join(wd, "run_groova_fp8.py"),
+			filepath.Join(wd, "..", "groova-dit-fp8", "run_groova_fp8.py"),
+		)
+	}
+	for _, p := range candidates {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	return ""
+}
+
 func (s *Studio) runJob(job *Job) {
+	eng := job.Engine
+	if eng == "" {
+		eng = s.cfg.DefaultEngine
+	}
+	if eng == "" {
+		eng = "ace"
+	}
+	if eng == "groova" {
+		s.runGroovaJob(job)
+		return
+	}
 	s.mu.Lock()
 	job.Status = "running"
 	job.Stage = "Loading ACE Music v1 Flash..."
@@ -300,6 +346,143 @@ func (s *Studio) runJob(job *Job) {
 	}
 
 	// Best-effort WhisperX lyric alignment when configured
+	if strings.TrimSpace(job.Lyrics) != "" && s.cfg.WhisperXPython != "" {
+		syncScript := s.resolveScript("sync_lyrics.py")
+		if syncScript != "" {
+			if _, err := os.Stat(s.cfg.WhisperXPython); err == nil {
+				s.mu.Lock()
+				job.Stage = "Syncing lyrics to audio (WhisperX)..."
+				s.mu.Unlock()
+				_ = exec.Command(s.cfg.WhisperXPython, syncScript, outDir).Run()
+			}
+		}
+	}
+
+	s.mu.Lock()
+	job.Status = "done"
+	job.Stage = "Complete"
+	job.ElapsedS = time.Since(job.started).Seconds()
+	job.TrackID = folder
+	s.mu.Unlock()
+}
+
+func (s *Studio) runGroovaJob(job *Job) {
+	s.mu.Lock()
+	job.Status = "running"
+	job.Stage = "Loading GroovaMusic FP8 CUDA..."
+	job.started = time.Now()
+	job.StartedAt = job.started.Format("15:04:05")
+	s.mu.Unlock()
+
+	script := s.resolveGroovaScript()
+	if script == "" {
+		s.failJob(job, "run_groova_fp8.py not found (pass --groova-script or place ../groova-dit-fp8/ beside spark-music-studio)")
+		return
+	}
+	if s.cfg.GroovaPython == "" || s.cfg.GroovaModels == "" {
+		s.failJob(job, "GroovaMusic requires --groova-python and --groova-models")
+		return
+	}
+
+	folder := makeSlug(job.Title)
+	outDir := filepath.Join(s.cfg.MusicDir, folder)
+	_ = os.MkdirAll(outDir, 0o755)
+
+	promptObj := map[string]string{
+		"style_prompt": job.Style,
+		"lyrics":       job.Lyrics,
+	}
+	pb, _ := json.MarshalIndent(promptObj, "", "  ")
+	promptPath := filepath.Join(outDir, "prompt.json")
+	if err := os.WriteFile(promptPath, pb, 0o644); err != nil {
+		s.failJob(job, err.Error())
+		return
+	}
+
+	args := []string{
+		script,
+		"--model-dir", s.cfg.GroovaModels,
+		"--input", promptPath,
+		"--output-dir", outDir,
+		"--streaming",
+	}
+	if s.cfg.GroovaRepo != "" {
+		args = append(args, "--groova-repo", s.cfg.GroovaRepo)
+	}
+	if job.ABC {
+		args = append(args, "--cot")
+	}
+
+	cmd := exec.Command(s.cfg.GroovaPython, args...)
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		s.failJob(job, err.Error())
+		return
+	}
+	cmd.Stdout = pw
+	cmd.Stderr = pw
+
+	if err := cmd.Start(); err != nil {
+		pw.Close()
+		pr.Close()
+		s.failJob(job, err.Error())
+		return
+	}
+	pw.Close()
+
+	sc := bufio.NewScanner(pr)
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		s.mu.Lock()
+		job.ElapsedS = time.Since(job.started).Seconds()
+		switch {
+		case strings.Contains(line, "Loaded base model"):
+			job.Stage = "Planning & generating audio (Groova FP8)..."
+		case strings.Contains(line, "Decoded chunk"):
+			job.Stage = line
+		case strings.Contains(line, "TOTAL generation"):
+			job.Stage = "Finalizing WAV..."
+		}
+		job.Logs = append(job.Logs, line)
+		if len(job.Logs) > 30 {
+			job.Logs = job.Logs[len(job.Logs)-30:]
+		}
+		s.mu.Unlock()
+	}
+	pr.Close()
+
+	if err := cmd.Wait(); err != nil {
+		s.failJob(job, fmt.Sprintf("groova generation exited: %v", err))
+		return
+	}
+
+	dstWav := filepath.Join(outDir, "song.wav")
+	if _, err := os.Stat(dstWav); err != nil {
+		s.failJob(job, "no song.wav produced")
+		return
+	}
+
+	dur, sz := wavDuration(dstWav)
+	meta := TrackMeta{
+		ID:          folder,
+		Title:       job.Title,
+		Style:       job.Style,
+		Lyrics:      job.Lyrics,
+		Engine:      "GroovaMusic FP8 CUDA",
+		ABC:         job.ABC,
+		DurationSec: dur,
+		CreatedAt:   time.Now().Format("2006-01-02 15:04"),
+		AudioURL:    "/audio/" + folder + "/song.wav",
+		SizeMB:      sz,
+	}
+	if mb, err := json.MarshalIndent(meta, "", "  "); err == nil {
+		_ = os.WriteFile(filepath.Join(outDir, "meta.json"), mb, 0o644)
+	}
+
 	if strings.TrimSpace(job.Lyrics) != "" && s.cfg.WhisperXPython != "" {
 		syncScript := s.resolveScript("sync_lyrics.py")
 		if syncScript != "" {
@@ -497,22 +680,35 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		aceModelsOK := dirExists(filepath.Join(s.cfg.AceModels, s.cfg.AceLMSubdir)) &&
 			dirExists(filepath.Join(s.cfg.AceModels, "dit")) &&
 			dirExists(filepath.Join(s.cfg.AceModels, "decoder"))
+		aceOK := acePyOK && aceModelsOK
+		groovaPyOK := s.cfg.GroovaPython != "" && fileExists(s.cfg.GroovaPython)
+		groovaModelsOK := s.cfg.GroovaModels != "" && dirExists(s.cfg.GroovaModels)
+		groovaScriptOK := s.resolveGroovaScript() != ""
+		groovaOK := groovaPyOK && groovaModelsOK && groovaScriptOK
+		defEng := s.cfg.DefaultEngine
+		if defEng == "" {
+			defEng = "ace"
+		}
 		wxOK := s.cfg.WhisperXPython != "" && fileExists(s.cfg.WhisperXPython) && s.resolveScript("sync_lyrics.py") != ""
 		_, ffErr := exec.LookPath("ffmpeg")
 		videoOK := ffErr == nil && fileExists(s.cfg.VideoPython) && s.resolveScript("export_video.py") != ""
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":            acePyOK && aceModelsOK,
-			"music_dir":     s.cfg.MusicDir,
-			"track_count":   len(s.listTracks()),
-			"ace_python":    s.cfg.AcePython,
-			"ace_python_ok": acePyOK,
-			"ace_models":    s.cfg.AceModels,
-			"ace_models_ok": aceModelsOK,
-			"lm_backend":    s.cfg.AceLMBackend,
-			"lm_subdir":     s.cfg.AceLMSubdir,
-			"bits":          s.cfg.AceBits,
-			"whisperx_ok":   wxOK,
-			"video_ok":      videoOK,
+			"ok":               aceOK || groovaOK,
+			"default_engine":   defEng,
+			"engines":          map[string]bool{"ace": aceOK, "groova": groovaOK},
+			"music_dir":        s.cfg.MusicDir,
+			"track_count":      len(s.listTracks()),
+			"ace_python":       s.cfg.AcePython,
+			"ace_python_ok":    acePyOK,
+			"ace_models":       s.cfg.AceModels,
+			"ace_models_ok":    aceModelsOK,
+			"lm_backend":       s.cfg.AceLMBackend,
+			"lm_subdir":        s.cfg.AceLMSubdir,
+			"bits":             s.cfg.AceBits,
+			"groova_ok":        groovaOK,
+			"groova_models_ok": groovaModelsOK,
+			"whisperx_ok":      wxOK,
+			"video_ok":         videoOK,
 		})
 	case p == "/api/tracks" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, map[string]any{"tracks": s.listTracks()})
@@ -560,6 +756,7 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/api/generate" && r.Method == http.MethodPost:
 		var req struct {
 			Title     string  `json:"title"`
+			Engine    string  `json:"engine"`
 			Style     string  `json:"style"`
 			Lyrics    string  `json:"lyrics"`
 			ABC       bool    `json:"abc"`
@@ -569,6 +766,17 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		req.Engine = strings.ToLower(strings.TrimSpace(req.Engine))
+		if req.Engine == "" {
+			req.Engine = s.cfg.DefaultEngine
+			if req.Engine == "" {
+				req.Engine = "ace"
+			}
+		}
+		if req.Engine != "ace" && req.Engine != "groova" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "engine must be 'ace' or 'groova'"})
 			return
 		}
 		req.Style = strings.TrimSpace(req.Style)
@@ -589,6 +797,7 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		job := &Job{
 			ID:        hex.EncodeToString(rb[:]),
 			Title:     strings.TrimSpace(req.Title),
+			Engine:    req.Engine,
 			Style:     req.Style,
 			Lyrics:    req.Lyrics,
 			ABC:       req.ABC,
@@ -714,11 +923,16 @@ func main() {
 	host := flag.String("host", envOr("MUSIC_STUDIO_HOST", "0.0.0.0"), "listen host")
 	port := flag.Int("port", envIntOr("MUSIC_STUDIO_PORT", 8360), "listen port")
 	musicDir := flag.String("music-dir", envOr("MUSIC_STUDIO_DIR", "./library"), "music library directory")
+	defaultEngine := flag.String("engine", envOr("MUSIC_STUDIO_ENGINE", "ace"), "default generation engine (ace | groova)")
 	acePy := flag.String("ace-python", defaultAcePython(), "Python executable with acemusic installed")
 	aceModels := flag.String("ace-models", envOr("ACE_MODELS_DIR", "./models/ace-music-flash"), "ACE Music v1 Flash weights directory (containing lm-int4/, dit/, decoder/)")
 	aceLMBackend := flag.String("lm-backend", envOr("ACE_LM_BACKEND", "nanovllm"), "ACE LM backend (nanovllm | vllm | pytorch)")
 	aceBits := flag.String("bits", envOr("ACE_BITS", "4"), "ACE LM quantization bits (4 | 8 | 0 for unquantized)")
 	aceLMSubdir := flag.String("lm-subdir", envOr("ACE_LM_SUBDIR", "lm-int4"), "LM weights subdirectory inside --ace-models")
+	groovaPy := flag.String("groova-python", envOr("GROOVA_PYTHON", ""), "optional Python executable with groova + torch for GroovaMusic FP8 backend (6-8 GB VRAM)")
+	groovaModels := flag.String("groova-models", envOr("GROOVA_MODELS_DIR", ""), "optional GroovaMusic weights directory")
+	groovaRepo := flag.String("groova-repo", envOr("GROOVA_REPO", ""), "optional GroovaMusic source repo path")
+	groovaScript := flag.String("groova-script", envOr("GROOVA_SCRIPT", ""), "optional path to run_groova_fp8.py (auto-discovers ../groova-dit-fp8/run_groova_fp8.py)")
 	whisperxPy := flag.String("whisperx-python", envOr("WHISPERX_PYTHON", ""), "optional Python executable with whisperx for automatic lyric sync")
 	videoPy := flag.String("video-python", envOr("VIDEO_PYTHON", "python3"), "Python executable with numpy + Pillow for MP4 video export")
 	scriptsDir := flag.String("scripts-dir", envOr("MUSIC_STUDIO_SCRIPTS_DIR", ""), "optional directory containing sync_lyrics.py and export_video.py")
@@ -732,11 +946,16 @@ func main() {
 
 	studio := NewStudio(Config{
 		MusicDir:       *musicDir,
+		DefaultEngine:  strings.ToLower(strings.TrimSpace(*defaultEngine)),
 		AcePython:      *acePy,
 		AceModels:      *aceModels,
 		AceLMBackend:   *aceLMBackend,
 		AceBits:        *aceBits,
 		AceLMSubdir:    *aceLMSubdir,
+		GroovaPython:   *groovaPy,
+		GroovaModels:   *groovaModels,
+		GroovaRepo:     *groovaRepo,
+		GroovaScript:   *groovaScript,
 		WhisperXPython: *whisperxPy,
 		VideoPython:    *videoPy,
 		ScriptsDir:     *scriptsDir,
@@ -746,6 +965,6 @@ func main() {
 		Handler:           studio,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	fmt.Fprintf(os.Stderr, "[spark-music-studio] listening on http://%s:%d (library=%s)\n", *host, *port, *musicDir)
+	fmt.Fprintf(os.Stderr, "[spark-music-studio] listening on http://%s:%d (library=%s, default_engine=%s)\n", *host, *port, *musicDir, studio.cfg.DefaultEngine)
 	log.Fatal(srv.ListenAndServe())
 }

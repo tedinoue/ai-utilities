@@ -134,8 +134,8 @@ func TestHTTPRoutesAndSecurity(t *testing.T) {
 		t.Fatalf("unexpected track metadata: %+v", tr.Tracks[0])
 	}
 
-	// 4. Reject missing style and path traversal in score_from
-	for _, body := range []string{`{"title":"x"}`, `{"style":"jazz","score_from":"../etc"}`} {
+	// 4. Reject missing style, invalid engine, and path traversal in score_from
+	for _, body := range []string{`{"title":"x"}`, `{"style":"jazz","engine":"unknown"}`, `{"style":"jazz","score_from":"../etc"}`} {
 		rr = httptest.NewRecorder()
 		studio.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/generate", strings.NewReader(body)))
 		if rr.Code != http.StatusBadRequest {

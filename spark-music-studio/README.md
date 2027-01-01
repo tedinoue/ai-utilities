@@ -94,11 +94,31 @@ You can also batch-sync existing tracks anytime:
 | `--host` | `MUSIC_STUDIO_HOST` | `0.0.0.0` | Listen address |
 | `--port` | `MUSIC_STUDIO_PORT` | `8360` | Listen port |
 | `--music-dir` | `MUSIC_STUDIO_DIR` | `./library` | Directory where generated tracks (`song.wav`, `meta.json`, `score.abc`, `sync.json`, `video.mp4`) are stored |
+| `--engine` | `MUSIC_STUDIO_ENGINE` | `ace` | Default music backend (`ace` or `groova`) |
 | `--ace-python` | `ACE_PYTHON` | auto (`.venv/bin/python` or `python3`) | Python executable with `acemusic` installed |
 | `--ace-models` | `ACE_MODELS_DIR` | `./models/ace-music-flash` | Parent directory containing `dit/`, `decoder/`, and the LM weights subdir |
 | `--lm-backend` | `ACE_LM_BACKEND` | `nanovllm` | ACE LM backend (`nanovllm`, `vllm`, or `pytorch`) |
 | `--bits` | `ACE_BITS` | `4` | Quantization bits (`4`, `8`, or `0` to omit `--bits`) |
 | `--lm-subdir` | `ACE_LM_SUBDIR` | `lm-int4` | LM weights folder name inside `--ace-models` |
+| `--groova-python` | `GROOVA_PYTHON` | *(unset)* | Optional Python executable with `groova` + `torch` for the lower-VRAM [`groova-dit-fp8`](../groova-dit-fp8/) backend |
+| `--groova-models` | `GROOVA_MODELS_DIR` | *(unset)* | Optional local `inclusionAI/GroovaMusic` weights directory |
+| `--groova-repo` | `GROOVA_REPO` | *(unset)* | Optional path to local `GroovaMusic` source checkout |
+| `--groova-script` | `GROOVA_SCRIPT` | auto (`../groova-dit-fp8/run_groova_fp8.py`) | Path to `run_groova_fp8.py` |
 | `--whisperx-python` | `WHISPERX_PYTHON` | *(unset)* | Optional Python executable with `whisperx` for automatic lyric sync |
+
+### Optional Lower-VRAM Backend: GroovaMusic FP8 (`--engine groova`)
+
+On **8–12 GB Ada/Hopper/Blackwell GPUs** (RTX 4060/4070/5060/5070) where ACE Music v1 Flash streaming (~9.5–10.5 GiB co-resident) is tight, you can enable the optional [`../groova-dit-fp8/`](../groova-dit-fp8/) backend (~6.3 GiB loaded / ~7.5–8.0 GiB peak):
+
+```bash
+make -C ../groova-dit-fp8
+./spark-music-studio \
+  --engine groova \
+  --groova-python ./.venv-groova/bin/python \
+  --groova-models ./models/groova-music \
+  --groova-repo ./groova-music
+```
+
+When both ACE and GroovaMusic are configured, an **Engine** dropdown appears automatically in the Create panel. *(Note: `groova-dit-fp8` is MIT licensed, while upstream `inclusionAI/GroovaMusic` weights are non-commercial research-only; ACE Music v1 Flash is Apache 2.0.)*
 | `--video-python` | `VIDEO_PYTHON` | `python3` | Python executable with `numpy` and `Pillow` for MP4 export |
 | `--scripts-dir` | `MUSIC_STUDIO_SCRIPTS_DIR` | *(binary dir / CWD)* | Optional directory containing `sync_lyrics.py` and `export_video.py` |
