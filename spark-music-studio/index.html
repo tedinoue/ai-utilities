@@ -619,9 +619,15 @@
         </select>
       </div>
     </div>
-    <div>
-      <label>Default Artist (optional)</label>
-      <input type="text" id="defArtist" list="artistList" placeholder="Leave blank for none">
+    <div class="row">
+      <div>
+        <label>Default Artist (optional)</label>
+        <input type="text" id="defArtist" list="artistList" placeholder="Leave blank for none">
+      </div>
+      <div>
+        <label>Max Outro Fade (sec) <span class="help-q" tabindex="0" data-tip="Caps long instrumental outros after the last sung word with a smooth fade-out (e.g. 10s). Set 0 to keep the full natural tail.">?</span></label>
+        <input type="number" id="defMaxOutro" placeholder="10 (0 = Off)" min="0" max="60" step="1">
+      </div>
     </div>
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
       <button class="icon-btn" style="padding:7px 14px;font-size:12px" onclick="closeDefaultsModal()">Cancel</button>
@@ -992,7 +998,7 @@ function extendTrack(id, ev) {
   document.getElementById('style').focus();
 }
 
-let savedDefaults = { sampler: 'euler', abc: true, hissyfilter: 0, language: '', timesignature: '', duration: 0, artist: '' };
+let savedDefaults = { sampler: 'euler', abc: true, hissyfilter: 0, language: '', timesignature: '', duration: 0, max_outro_sec: 10, artist: '' };
 let groupMode = localStorage.getItem('sms_group_mode') || 'all';
 const collapsedArtists = new Set();
 
@@ -1033,6 +1039,7 @@ function openDefaultsModal() {
   document.getElementById('defLanguage').value = savedDefaults.language || '';
   document.getElementById('defTimeSig').value = savedDefaults.timesignature || '';
   document.getElementById('defArtist').value = savedDefaults.artist || '';
+  document.getElementById('defMaxOutro').value = savedDefaults.max_outro_sec !== undefined ? String(savedDefaults.max_outro_sec) : '10';
   document.getElementById('defaultsModal').classList.add('open');
 }
 
@@ -1054,11 +1061,13 @@ async function persistDefaults(payload) {
 }
 
 async function saveDefaultsFromModal() {
+  const outroRaw = document.getElementById('defMaxOutro').value.trim();
   const payload = {
     sampler: document.getElementById('defSampler').value,
     abc: document.getElementById('defAbc').checked,
     hissyfilter: parseFloat(document.getElementById('defHissy').value) || 0,
     duration: parseFloat(document.getElementById('defDuration').value) || 0,
+    max_outro_sec: outroRaw === '' ? 10 : (parseFloat(outroRaw) || 0),
     language: document.getElementById('defLanguage').value,
     timesignature: document.getElementById('defTimeSig').value,
     artist: document.getElementById('defArtist').value.trim()
@@ -1072,6 +1081,7 @@ async function saveCurrentAsDefaults() {
     abc: document.getElementById('abc').checked,
     hissyfilter: parseFloat(document.getElementById('hissyfilter').value) || 0,
     duration: parseFloat(document.getElementById('duration').value) || 0,
+    max_outro_sec: savedDefaults.max_outro_sec !== undefined ? Number(savedDefaults.max_outro_sec) : 10,
     language: document.getElementById('language').value,
     timesignature: document.getElementById('timesignature').value,
     artist: document.getElementById('artist').value.trim()

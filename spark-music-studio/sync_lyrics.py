@@ -8,12 +8,19 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import time
 import warnings
+import wave
 
 warnings.filterwarnings("ignore")
 
 WORD_RE = re.compile(r"[a-z0-9\u00c0-\u024f]+")
+
+
+def is_stage_cue(text: str) -> bool:
+    t = (text or "").strip()
+    return len(t) >= 2 and t.startswith("(") and t.endswith(")")
 
 
 def norm_words(text: str) -> list[str]:
@@ -164,7 +171,57 @@ def align_lines_to_words(lines: list[str], asr_words: list[tuple[str, float, flo
         if e <= s:
             e = s + 1.0
         result.append({"idx": idx, "text": lines[idx], "start": round(s, 2), "end": round(e, 2)})
-    return result
+    sung_indices = [idx for idx, txt in enumerate(lines) if not is_stage_cue(txt)]
+    anchor_meta = {
+        "last_matched_idx": matched[-1],
+        "last_matched_end": max(line_ends.values()),
+        "last_sung_idx": sung_indices[-1] if sung_indices else n - 1,
+    }
+    return result, anchor_meta
+
+
+def trim_outro_wav(wav_path: str, meta_path: str, meta: dict, duration: float, vocal_end: float, max_outro_sec: float):
+    """Trim an overly long instrumental outro and apply a smooth musical fade-out."""
+    if max_outro_sec <= 0 or duration - vocal_end <= max_outro_sec + 0.8:
+        return None
+    with wave.open(wav_path, "rb") as wf:
+        sampwidth = wf.getsampwidth()
+    codec = "pcm_s24le" if sampwidth == 3 else "pcm_s16le"
+
+    hold = min(2.5, max_outro_sec * 0.25)
+    fade_start = vocal_end + hold
+    fade_dur = max(1.0, max_outro_sec - hold)
+    target_end = vocal_end + max_outro_sec + 0.35
+    if target_end >= duration - 0.5:
+        return None
+
+    tmp_wav = wav_path + ".trim.wav"
+    cmd = [
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-i", wav_path,
+        "-t", f"{target_end:.3f}",
+        "-af", f"afade=t=out:st={fade_start:.3f}:d={fade_dur:.3f}:curve=qsin",
+        "-c:a", codec,
+        tmp_wav,
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0 or not os.path.isfile(tmp_wav):
+        if os.path.exists(tmp_wav):
+            os.remove(tmp_wav)
+        print(f"WARN outro trim failed: {(proc.stderr or '').strip()}")
+        return None
+
+    os.replace(tmp_wav, wav_path)
+    with wave.open(wav_path, "rb") as wf:
+        new_dur = wf.getnframes() / float(wf.getframerate())
+    meta["duration_sec"] = round(new_dur, 2)
+    meta["size_mb"] = round(os.path.getsize(wav_path) / (1024.0 * 1024.0), 4)
+    tmp_meta = meta_path + ".tmp"
+    with open(tmp_meta, "w") as f:
+        json.dump(meta, f, indent=2)
+    os.replace(tmp_meta, meta_path)
+    print(f"TRIM {os.path.basename(os.path.dirname(wav_path))}: outro {duration - vocal_end:.1f}s -> {new_dur - vocal_end:.1f}s (total {duration:.1f}s -> {new_dur:.1f}s, fade {fade_start:.1f}s..{fade_start + fade_dur:.1f}s)")
+    return new_dur
 
 
 def detect_align_device() -> str:
@@ -177,7 +234,7 @@ def detect_align_device() -> str:
     return "cpu"
 
 
-def sync_track(track_dir: str, model, align_device: str):
+def sync_track(track_dir: str, model, align_device: str, max_outro: float = 0.0):
     meta_path = os.path.join(track_dir, "meta.json")
     wav_path = os.path.join(track_dir, "song.wav")
     if not os.path.isfile(meta_path) or not os.path.isfile(wav_path):
@@ -218,10 +275,29 @@ def sync_track(track_dir: str, model, align_device: str):
                 for idx, nw in enumerate(nws):
                     asr_words.append((nw, s0 + idx * step, s0 + (idx + 1) * step))
 
-    synced = align_lines_to_words(lines, asr_words, duration)
-    if not synced:
+    aligned_out = align_lines_to_words(lines, asr_words, duration)
+    if not aligned_out:
         print(f"WARN {track_dir}: alignment produced no matches (asr_words={len(asr_words)})")
         return False
+    synced, anchor_meta = aligned_out
+
+    # Cap overly long instrumental outros (and runaway post-song restarts) after the final matched lyric
+    if max_outro > 0 and len(asr_words) >= 10:
+        vocal_end = anchor_meta["last_matched_end"]
+        # Preserve brief contiguous vocal ad-libs right after the final written lyric,
+        # while ignoring distant hallucinations ("hmm") or runaway verse-1 restarts.
+        for _, ws, we in asr_words:
+            if ws > vocal_end and ws - vocal_end <= 4.0 and we - anchor_meta["last_matched_end"] <= 8.0:
+                vocal_end = max(vocal_end, we)
+        if vocal_end >= 20.0 and anchor_meta["last_matched_idx"] >= anchor_meta["last_sung_idx"] - 2:
+            new_dur = trim_outro_wav(wav_path, meta_path, meta, duration, vocal_end, max_outro)
+            if new_dur is not None:
+                duration = new_dur
+                for item in synced:
+                    if item["start"] > duration - 0.5:
+                        item["start"] = round(max(0.0, duration - 1.0), 2)
+                    if item["end"] > duration:
+                        item["end"] = round(duration, 2)
 
     out_path = os.path.join(track_dir, "sync.json")
     with open(out_path, "w") as f:
@@ -236,6 +312,7 @@ def main():
     ap.add_argument("--all", action="store_true", help="treat args as parent music library directories")
     ap.add_argument("--model", default="small", help="Whisper model size (default: small)")
     ap.add_argument("--device", default="cpu", help="Whisper transcription device (default: cpu int8)")
+    ap.add_argument("--max-outro", type=float, default=0.0, help="Cap instrumental outro fade after final vocal (sec; 0=off)")
     args = ap.parse_args()
 
     targets = []
@@ -256,7 +333,7 @@ def main():
     )
     align_device = detect_align_device()
     for d in targets:
-        sync_track(d, model, align_device)
+        sync_track(d, model, align_device, max_outro=args.max_outro)
 
 
 if __name__ == "__main__":

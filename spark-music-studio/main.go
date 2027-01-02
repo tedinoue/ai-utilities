@@ -27,7 +27,7 @@ import (
 //go:embed index.html
 var indexHTML string
 
-const studioVersion = "1.5.3"
+const studioVersion = "1.5.4"
 
 type RenderDefaults struct {
 	Sampler       string  `json:"sampler"`
@@ -36,6 +36,7 @@ type RenderDefaults struct {
 	Language      string  `json:"language,omitempty"`
 	TimeSignature string  `json:"timesignature,omitempty"`
 	Duration      float64 `json:"duration,omitempty"`
+	MaxOutroSec   float64 `json:"max_outro_sec"`
 	Artist        string  `json:"artist,omitempty"`
 }
 
@@ -814,16 +815,22 @@ afterExec:
 		_ = os.WriteFile(filepath.Join(outDir, "meta.json"), mb, 0o644)
 	}
 
-	// Non-blocking background WhisperX lyric alignment so the track is playable immediately
+	// Non-blocking background WhisperX lyric alignment (+ optional outro fade cap)
 	if strings.TrimSpace(job.Lyrics) != "" && s.cfg.WhisperXPython != "" {
 		syncScript := s.resolveScript("sync_lyrics.py")
 		if syncScript != "" {
 			if _, err := os.Stat(s.cfg.WhisperXPython); err == nil {
-				go func(py, script, dir string) {
+				maxOutro := s.loadDefaults().MaxOutroSec
+				go func(py, script, dir string, outroCap float64) {
 					s.syncMu.Lock()
 					defer s.syncMu.Unlock()
-					_ = exec.Command(py, script, dir).Run()
-				}(s.cfg.WhisperXPython, syncScript, outDir)
+					args := []string{script}
+					if outroCap > 0 {
+						args = append(args, "--max-outro", fmt.Sprintf("%.1f", outroCap))
+					}
+					args = append(args, dir)
+					_ = exec.Command(py, args...).Run()
+				}(s.cfg.WhisperXPython, syncScript, outDir, maxOutro)
 			}
 		}
 	}
@@ -962,7 +969,12 @@ func (s *Studio) runGroovaJob(job *Job) {
 				s.mu.Lock()
 				job.Stage = "Syncing lyrics to audio (WhisperX)..."
 				s.mu.Unlock()
-				_ = exec.Command(s.cfg.WhisperXPython, syncScript, outDir).Run()
+				args := []string{syncScript}
+				if maxOutro := s.loadDefaults().MaxOutroSec; maxOutro > 0 {
+					args = append(args, "--max-outro", fmt.Sprintf("%.1f", maxOutro))
+				}
+				args = append(args, outDir)
+				_ = exec.Command(s.cfg.WhisperXPython, args...).Run()
 			}
 		}
 	}
@@ -1139,8 +1151,9 @@ func (s *Studio) defaultsPath() string {
 
 func (s *Studio) loadDefaults() RenderDefaults {
 	def := RenderDefaults{
-		Sampler: "euler",
-		ABC:     true,
+		Sampler:     "euler",
+		ABC:         true,
+		MaxOutroSec: 10,
 	}
 	b, err := os.ReadFile(s.defaultsPath())
 	if err != nil {
@@ -1155,6 +1168,9 @@ func (s *Studio) loadDefaults() RenderDefaults {
 	}
 	if def.Duration < 0 || def.Duration > 600 {
 		def.Duration = 0
+	}
+	if def.MaxOutroSec < 0 || def.MaxOutroSec > 60 {
+		def.MaxOutroSec = 10
 	}
 	return def
 }
@@ -1171,6 +1187,9 @@ func (s *Studio) saveDefaults(d RenderDefaults) error {
 	}
 	if d.Duration < 0 || d.Duration > 600 {
 		return fmt.Errorf("duration must be between 0 and 600")
+	}
+	if d.MaxOutroSec < 0 || d.MaxOutroSec > 60 {
+		return fmt.Errorf("max_outro_sec must be between 0 (Off) and 60 seconds")
 	}
 	d.Language = strings.TrimSpace(d.Language)
 	d.TimeSignature = strings.TrimSpace(d.TimeSignature)
@@ -1422,7 +1441,7 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Engine            string  `json:"engine"`
 			Style             string  `json:"style"`
 			Lyrics            string  `json:"lyrics"`
-			ABC               bool    `json:"abc"`
+			ABC               *bool   `json:"abc"`
 			ScoreFrom         string  `json:"score_from"`
 			StyleFrom         string  `json:"style_from"`
 			ClipID            string  `json:"clip_id"`
@@ -1534,8 +1553,13 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if req.Artist == "" {
 			req.Artist = inferArtist(req.Title)
 		}
+		defs := s.loadDefaults()
 		if strings.TrimSpace(req.Sampler) == "" {
-			req.Sampler = s.loadDefaults().Sampler
+			req.Sampler = defs.Sampler
+		}
+		abcVal := defs.ABC
+		if req.ABC != nil {
+			abcVal = *req.ABC
 		}
 		var rb [4]byte
 		_, _ = rand.Read(rb[:])
@@ -1546,7 +1570,7 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Engine:            req.Engine,
 			Style:             req.Style,
 			Lyrics:            req.Lyrics,
-			ABC:               req.ABC,
+			ABC:               abcVal,
 			ScoreFrom:         req.ScoreFrom,
 			StyleFrom:         req.StyleFrom,
 			ClipID:            req.ClipID,
