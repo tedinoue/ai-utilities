@@ -27,6 +27,8 @@ import (
 //go:embed index.html
 var indexHTML string
 
+const studioVersion = "1.5.0"
+
 type SyncLine struct {
 	Idx   int     `json:"idx"`
 	Text  string  `json:"text"`
@@ -1541,7 +1543,12 @@ func main() {
 	whisperxPy := flag.String("whisperx-python", envOr("WHISPERX_PYTHON", ""), "optional Python executable with whisperx for automatic lyric sync")
 	videoPy := flag.String("video-python", envOr("VIDEO_PYTHON", "python3"), "Python executable with numpy + Pillow for MP4 video export")
 	scriptsDir := flag.String("scripts-dir", envOr("MUSIC_STUDIO_SCRIPTS_DIR", ""), "optional directory containing sync_lyrics.py and export_video.py")
+	showVer := flag.Bool("version", false, "print Spark Music Studio version and exit")
 	flag.Parse()
+	if *showVer {
+		fmt.Printf("Spark Music Studio v%s\n", studioVersion)
+		return
+	}
 
 	absMusic, err := filepath.Abs(*musicDir)
 	if err == nil {
@@ -1573,6 +1580,6 @@ func main() {
 		Handler:           studio,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	fmt.Fprintf(os.Stderr, "[spark-music-studio] listening on http://%s:%d (library=%s, default_engine=%s)\n", *host, *port, *musicDir, studio.cfg.DefaultEngine)
+	fmt.Fprintf(os.Stderr, "[spark-music-studio] v%s listening on http://%s:%d (library=%s, default_engine=%s)\n", studioVersion, *host, *port, *musicDir, studio.cfg.DefaultEngine)
 	log.Fatal(srv.ListenAndServe())
 }
