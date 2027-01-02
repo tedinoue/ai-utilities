@@ -45,6 +45,8 @@ if os.environ.get("ACE_TURBO") == "1":
                     def turbo_init(self, *args, **kwargs):
                         orig_init(self, *args, **kwargs)
                         if getattr(self.device, "type", "") == "cuda":
+                            import torch
+                            torch.backends.cudnn.benchmark = True
                             full_fp8 = os.environ.get("ACE_TURBO_FULL_FP8", "1") != "0"
                             n_lin, n_mlp, n_norm, use_cg = ace_turbo.patch_dit_turbo(
                                 self, full_fp8=full_fp8, cuda_graph=True

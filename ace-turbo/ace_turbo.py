@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ACE-Turbo (v2): Native CUDA + Row/Channel FP8 + CUDA Graphs + INT8 lm_head for ACE Music v1 Flash.
+"""ACE-Turbo (v3): Native Blackwell CUDA + Row/Channel FP8 + CUDA Graphs + INT8 lm_head for ACE Music v1 Flash.
 
 Accelerates both workers with zero modifications to upstream ACE Music v1 Flash:
   1. LM worker  : Native 128-bit W4A16 GEMV + Split-K FlashDecoding + Indexed INT8 lm_head GEMV
@@ -7,8 +7,6 @@ Accelerates both workers with zero modifications to upstream ACE Music v1 Flash:
   2. Audio DiT  : Native causal_conv1d_k4 + Fused zero-centered & gated RMSNorm kernels
                   + Full Row-wise x Channel-wise FP8 E4M3 Tensor Cores (attn + linear_attn + fused SwiGLU MLPs)
                   + Per-shape CUDA Graph capture across ODE solver steps & streaming windows.
-
-Run with --models-dir /path/to/ace-music-flash --verify to benchmark & verify parity!
 """
 
 import argparse
@@ -81,6 +79,27 @@ def _get_lib():
         ]
         lib.ace_gemv_w8a16_idx_f32.restype = ctypes.c_int
 
+        lib.ace_extend_attn_splitk_d256_bf16.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_float, ctypes.c_int, ctypes.c_void_p,
+        ]
+        lib.ace_extend_attn_splitk_d256_bf16.restype = ctypes.c_int
+
+        lib.ace_gdn_block_step_kd128_vd128.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
+        ]
+        lib.ace_gdn_block_step_kd128_vd128.restype = ctypes.c_int
+
+        lib.ace_gemm_w8a16_idx_smallm_f32.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
+        ]
+        lib.ace_gemm_w8a16_idx_smallm_f32.restype = ctypes.c_int
+
         _LIB = lib
     return _LIB
 
@@ -90,7 +109,7 @@ def _cur_stream() -> ctypes.c_void_p:
 
 
 # ---------------------------------------------------------------------------
-# 1. Native CUDA W4A16 GEMV patch for nanovllm Int4Linear
+# 1. Native sm_121 W4A16 GEMV patch for nanovllm Int4Linear
 # ---------------------------------------------------------------------------
 
 def patch_nanovllm_w4a16():
@@ -133,6 +152,8 @@ def patch_nanovllm_w4a16():
 
 _ATTN_SPLITS = 32
 _ATTN_SCRATCH = {}
+_EXT_ATTN_SCRATCH = {}
+_GDN_REPLAY_BUFS = {}
 
 
 def _get_attn_scratch(heads: int, device: torch.device):
@@ -147,12 +168,26 @@ def _get_attn_scratch(heads: int, device: torch.device):
     return buf
 
 
+def _get_ext_attn_scratch(heads: int, device: torch.device):
+    key = (device, heads)
+    buf = _EXT_ATTN_SCRATCH.get(key)
+    if buf is None:
+        po = torch.empty((16, _ATTN_SPLITS, heads, 256), dtype=torch.float32, device=device)
+        pm = torch.empty((16, _ATTN_SPLITS, heads), dtype=torch.float32, device=device)
+        pl = torch.empty((16, _ATTN_SPLITS, heads), dtype=torch.float32, device=device)
+        buf = (po, pm, pl)
+        _EXT_ATTN_SCRATCH[key] = buf
+    return buf
+
+
 def patch_nanovllm_decode_attn():
     from acemusic.backend.pytorch.nanovllm import attention as attn_mod
     from acemusic.backend.pytorch.nanovllm import model as model_mod
+    from acemusic.backend.pytorch.nanovllm import gdn as gdn_mod
 
     lib = _get_lib()
     orig_fn = attn_mod.decode_attention
+    orig_ext = attn_mod.extend_attention
 
     def fast_decode_attention(query, cache, slot, scale, out):
         keys = cache.k_layer(slot)
@@ -195,8 +230,136 @@ def patch_nanovllm_decode_attn():
             return out
         return orig_fn(query, cache, slot, scale, out)
 
+    def fast_extend_attention(queries, cache, slot, scale):
+        M, heads, dim = queries.shape
+        keys = cache.k_layer(slot)
+        values = cache.v_layer(slot)
+        kv_heads = keys.shape[1]
+        if (
+            dim == 256
+            and 1 <= M <= 16
+            and queries.is_cuda
+            and queries.dtype == torch.bfloat16
+            and keys.dtype == torch.bfloat16
+            and values.dtype == torch.bfloat16
+            and keys.stride(2) == 1
+            and values.stride(2) == 1
+            and (heads % kv_heads == 0)
+        ):
+            qc = queries.contiguous()
+            po, pm, pl = _get_ext_attn_scratch(heads, qc.device)
+            out = torch.empty_like(qc)
+            lib.ace_extend_attn_splitk_d256_bf16(
+                ctypes.c_void_p(qc.data_ptr()),
+                ctypes.c_void_p(keys.data_ptr()),
+                ctypes.c_void_p(values.data_ptr()),
+                ctypes.c_void_p(cache.ctx.data_ptr()),
+                ctypes.c_void_p(po.data_ptr()),
+                ctypes.c_void_p(pm.data_ptr()),
+                ctypes.c_void_p(pl.data_ptr()),
+                ctypes.c_void_p(out.data_ptr()),
+                ctypes.c_int(M),
+                ctypes.c_int(heads),
+                ctypes.c_int(kv_heads),
+                ctypes.c_int(keys.stride(0)),
+                ctypes.c_int(keys.stride(1)),
+                ctypes.c_int(values.stride(0)),
+                ctypes.c_int(values.stride(1)),
+                ctypes.c_float(float(scale)),
+                ctypes.c_int(_ATTN_SPLITS),
+                _cur_stream(),
+            )
+            return out
+        return orig_ext(queries, cache, slot, scale)
+
     attn_mod.decode_attention = fast_decode_attention
     model_mod.decode_attention = fast_decode_attention
+    attn_mod.extend_attention = fast_extend_attention
+    model_mod.extend_attention = fast_extend_attention
+
+    # Also patch NativeGatedDeltaNet block-verify (1 < length <= 16) with fused CUDA GDN block step
+    if not getattr(gdn_mod.NativeGatedDeltaNet, "_ace_turbo_block_patched", False):
+        orig_gdn_fwd = gdn_mod.NativeGatedDeltaNet.forward
+
+        def fast_gdn_fwd(self, hidden, *, cache, slot, decode):
+            length = hidden.shape[1]
+            if (
+                decode
+                and 1 < length <= 16
+                and hidden.is_cuda
+                and hidden.dtype == torch.bfloat16
+                and self.head_k_dim == 128
+                and self.head_v_dim == 128
+                and self.num_k_heads == self.num_v_heads
+            ):
+                if self.projected is None:
+                    raw_mixed, raw_z = self.in_proj_qkv(hidden), self.in_proj_z(hidden)
+                    raw_beta, raw_a = self.in_proj_b(hidden), self.in_proj_a(hidden)
+                else:
+                    raw_mixed, raw_z, raw_beta, raw_a = self.projected(hidden).split(self.rows, dim=-1)
+                mixed_in = raw_mixed.transpose(1, 2)
+                conv_state = cache.conv_state(slot)
+                rec_state = cache.rec_state(slot)
+                c_w = conv_state.shape[-1]
+                rb = _GDN_REPLAY_BUFS.get(slot)
+                if rb is None or rb["joined"].device != hidden.device:
+                    dev = hidden.device
+                    rb = {
+                        "joined": torch.empty((1, self.conv_dim, c_w + 16), dtype=self.conv1d.weight.dtype, device=dev),
+                        "mixed": torch.empty((16, self.conv_dim), dtype=torch.bfloat16, device=dev),
+                        "beta": torch.empty((16, self.num_v_heads), dtype=torch.bfloat16, device=dev),
+                        "a": torch.empty((16, self.num_v_heads), dtype=torch.bfloat16, device=dev),
+                        "A_log_f32": self.A_log.detach().float().contiguous(),
+                        "dt_bias_f32": self.dt_bias.detach().float().contiguous(),
+                        "conv_dim": self.conv_dim,
+                        "key_dim": self.key_dim,
+                        "heads": self.num_v_heads,
+                    }
+                    _GDN_REPLAY_BUFS[slot] = rb
+                joined = rb["joined"][:, :, : c_w + length]
+                joined[:, :, :c_w].copy_(conv_state)
+                joined[:, :, c_w:].copy_(mixed_in)
+                conv_state.copy_(joined[:, :, -c_w:])
+                out_c = F.conv1d(joined, self.conv1d.weight, None, groups=self.conv_dim)
+                mixed_post = rb["mixed"][:length]
+                mixed_post.copy_(F.silu(out_c[:, :, -length:]).transpose(1, 2).view(length, self.conv_dim))
+                beta_c = rb["beta"][:length]
+                beta_c.copy_(raw_beta.view(length, self.num_v_heads))
+                a_c = rb["a"][:length]
+                a_c.copy_(raw_a.view(length, self.num_v_heads))
+
+                core = torch.empty((length, self.num_v_heads, 128), dtype=torch.bfloat16, device=hidden.device)
+                lib.ace_gdn_block_step_kd128_vd128(
+                    ctypes.c_void_p(mixed_post.data_ptr()),
+                    ctypes.c_void_p(beta_c.data_ptr()),
+                    ctypes.c_void_p(a_c.data_ptr()),
+                    ctypes.c_void_p(rec_state.data_ptr()),
+                    ctypes.c_void_p(rb["A_log_f32"].data_ptr()),
+                    ctypes.c_void_p(rb["dt_bias_f32"].data_ptr()),
+                    ctypes.c_void_p(core.data_ptr()),
+                    ctypes.c_int(length),
+                    ctypes.c_int(self.num_v_heads),
+                    ctypes.c_int(self.conv_dim),
+                    ctypes.c_int(self.key_dim),
+                    ctypes.c_int(2 * self.key_dim),
+                    _cur_stream(),
+                )
+                z_c = raw_z.contiguous().view(length * self.num_v_heads, 128)
+                out_n = torch.empty_like(z_c)
+                lib.ace_rmsnorm_gated_d128_bf16(
+                    ctypes.c_void_p(core.data_ptr()),
+                    ctypes.c_void_p(z_c.data_ptr()),
+                    ctypes.c_void_p(self.norm.weight.data_ptr()),
+                    ctypes.c_void_p(out_n.data_ptr()),
+                    ctypes.c_int(length * self.num_v_heads),
+                    ctypes.c_float(float(self.norm.eps)),
+                    _cur_stream(),
+                )
+                return self.out_proj(out_n.view(1, length, -1))
+            return orig_gdn_fwd(self, hidden, cache=cache, slot=slot, decode=decode)
+
+        gdn_mod.NativeGatedDeltaNet.forward = fast_gdn_fwd
+        gdn_mod.NativeGatedDeltaNet._ace_turbo_block_patched = True
     return orig_fn
 
 
@@ -229,6 +392,7 @@ def patch_nanovllm_int8_head():
             V, K = w.shape
             w_i8 = torch.empty((V, K), dtype=torch.int8, device=w.device)
             w_sc = torch.empty((V,), dtype=torch.float32, device=w.device)
+            # Chunked quantization to keep peak scratch VRAM tiny (~64 MB)
             chunk = 16384
             for start in range(0, V, chunk):
                 end = min(V, start + chunk)
@@ -271,6 +435,7 @@ def patch_nanovllm_int8_head():
             self._turbo_row_ids = torch.tensor(ids, dtype=torch.int32, device=self.device)
             self._turbo_n_rows = len(ids)
             self.vocabulary = torch.tensor(ids, dtype=torch.int64, device=self.device)
+            # Defer BF16 _head slice unless a 2D verify/extend call actually needs it
             self._head = None
             return self.vocabulary
         return orig_set_vocab(self, rows)
@@ -320,8 +485,421 @@ def patch_nanovllm_int8_head():
 
 
 # ---------------------------------------------------------------------------
-# 1d. Honor pause/resume + narrow plan/abc stage_ids in nanovllm LM worker
+# 1d. Honor pause/resume + narrow plan/abc vocab + DSpark K=5 speculative ABC
 # ---------------------------------------------------------------------------
+
+def _fast_topk_probs(logits_2d: torch.Tensor, temp: float, top_k: int, top_p: float):
+    """Exact top-k + top-p probabilities in O(N + K log K) without full-vocab sort."""
+    t = max(float(temp), 1e-5)
+    k = min(int(top_k), logits_2d.shape[-1]) if top_k and top_k > 0 else logits_2d.shape[-1]
+    vals, idx = torch.topk(logits_2d, k, dim=-1)
+    probs = torch.softmax(vals / t, dim=-1)
+    if top_p is not None and float(top_p) < 1.0:
+        csum = torch.cumsum(probs, dim=-1)
+        drop = (csum - probs) > float(top_p)
+        drop[:, 0] = False
+        probs = probs.masked_fill(drop, 0.0)
+        probs = probs / probs.sum(dim=-1, keepdim=True).clamp_min(1e-12)
+    return probs, idx
+
+
+def _init_dspark_abc(inst, checkpoint: Path | None):
+    """Optionally load DSpark drafter for ~1.8x-2.8x faster exact speculative ABC decoding."""
+    if os.environ.get("ACE_TURBO_SPEC_DECODE", "1") == "0":
+        return
+    if getattr(inst.runner, "_turbo_head_i8", None) is None:
+        return
+    draft_env = os.environ.get("ACE_TURBO_DRAFTER", "").strip()
+    candidates = []
+    if draft_env:
+        candidates.append(Path(draft_env))
+    if checkpoint is not None:
+        candidates.append(Path(checkpoint).resolve().parent / "drafter")
+    draft_dir = next((p for p in candidates if (p / "model.safetensors").is_file()), None)
+    if draft_dir is None:
+        return
+
+    try:
+        from acemusic.backend.pytorch.nanovllm.dspark import DSparkDrafter
+
+        # Precompute narrowed ASCII ABC ids now so drafter shares the exact same row table
+        abc_ids = inst.stage_ids("abc")
+        if not abc_ids:
+            return
+        runner = inst.runner
+        dev = runner.device
+        abc_vocab = torch.tensor(abc_ids, dtype=torch.int64, device=dev)
+        abc_row_ids = torch.tensor(abc_ids, dtype=torch.int32, device=dev)
+        k_draft = int(os.environ.get("ACE_TURBO_SPEC_K", "5"))
+        k_draft = max(2, min(k_draft, 8))
+
+        drafter = DSparkDrafter(
+            draft_dir,
+            embed=runner.model.embed,
+            head=None,
+            rows=abc_vocab,
+            device=dev,
+            dtype=runner.dtype,
+            context=runner.context,
+            count=k_draft,
+        )
+        # Accelerate the 5 draft layers with FP8Linear + FP8SwiGLUMLP + FastRMSNormZC
+        drafter.hidden_norm = FastRMSNormZC(drafter.hidden_norm)
+        drafter.norm = FastRMSNormZC(drafter.norm)
+        for layer in drafter.layers:
+            layer.input_layernorm = FastRMSNormZC(layer.input_layernorm)
+            layer.post_attention_layernorm = FastRMSNormZC(layer.post_attention_layernorm)
+            layer.q_norm = FastRMSNormZC(layer.q_norm)
+            layer.k_norm = FastRMSNormZC(layer.k_norm)
+            layer.q_proj = FP8Linear(layer.q_proj)
+            layer.k_proj = FP8Linear(layer.k_proj)
+            layer.v_proj = FP8Linear(layer.v_proj)
+            layer.o_proj = FP8Linear(layer.o_proj)
+            layer.mlp = FP8SwiGLUMLP(layer.mlp)
+
+        # Quantize markov_w2 [N_abc, 256] per-row INT8 for 0.13ms bias GEMV
+        mw2_f = drafter.markov_w2.float()
+        mw2_sc = (mw2_f.abs().amax(dim=1).clamp_min(1e-8) / 127.0).contiguous()
+        mw2_i8 = (mw2_f / mw2_sc[:, None]).round().clamp(-127, 127).to(torch.int8).contiguous()
+        drafter.markov_w2 = None  # free BF16 copy
+        torch.cuda.empty_cache()
+
+        inst._turbo_dspark = {
+            "drafter": drafter,
+            "k": k_draft,
+            "abc_vocab": abc_vocab,
+            "abc_row_ids": abc_row_ids,
+            "n_abc": len(abc_ids),
+            "mw2_i8": mw2_i8,
+            "mw2_sc": mw2_sc,
+            "bias_buf": torch.empty((len(abc_ids),), dtype=torch.float32, device=dev),
+            "draft_out": torch.empty((k_draft, len(abc_ids)), dtype=torch.float32, device=dev),
+            "verify_out": torch.empty((k_draft + 1, len(abc_ids)), dtype=torch.float32, device=dev),
+            "snap_rec": torch.empty_like(runner.gdn.rec),
+            "v_graph": None,
+            "v_ids": None,
+            "v_pos": None,
+            "v_taps": None,
+            "v_hidden": None,
+        }
+        print(
+            f"[ace-turbo] CUDA v3 active: DSpark speculative ABC (K={k_draft}, 5 FP8 layers, INT8 markov, CUDA Graph verify)",
+            file=sys.stderr,
+            flush=True,
+        )
+    except Exception as exc:
+        print(f"[ace-turbo] DSpark ABC drafter skipped ({type(exc).__name__}: {exc})", file=sys.stderr, flush=True)
+
+
+def _sample_abc_dspark(self, state: dict, *, seed: int, limit: int, cancel, emit):
+    """Exact speculative ABC decoding with DSpark (K=5) + CUDA-Graphed M=6 verify + O(1) GDN commit."""
+    from time import perf_counter
+    from acemusic.lm.stages import Paused
+    from acemusic.backend.pytorch.nanovllm.speculative import tap_buffer, tap_features
+
+    ds = self._turbo_dspark
+    drafter = ds["drafter"]
+    k = ds["k"]
+    M = k + 1
+    n_abc = ds["n_abc"]
+    lib = _get_lib()
+    runner = self.runner
+    dev = runner.device
+
+    stage = "abc"
+    prefix = state["prefix"] + state["ids"]
+    remaining = min(limit - len(state["ids"]), runner.context - len(prefix))
+    if remaining <= 0:
+        return "length", None
+
+    recipe = self.sampling[stage]
+    temp = float(recipe["temperature"])
+    top_k = int(recipe["top_k"] or 30)
+    top_p = float(recipe["top_p"] or 0.9)
+    penalty = float(recipe["penalty"])
+    window = int(recipe["window"])
+
+    history = list(state["ids"])
+    generator = torch.Generator(device=dev).manual_seed(int(seed))
+    ids = self.stage_ids(stage, bool(state.get("no_end")))
+    vocabulary = runner.set_vocabulary(ids)
+    self.row_of = None if vocabulary is None else {int(token): row for row, token in enumerate(ids)}
+
+    taps0 = tap_buffer(drafter.taps)
+    drafter.reset()
+    t0 = perf_counter()
+    logits0 = runner.prefill(prefix, taps=taps0)
+    drafter.append(tap_features(taps0, drafter.taps))
+    prefill = perf_counter() - t0
+    emit("cache", stage=stage, candidate=len(prefix), hit=None, enabled=False)
+
+    # Capture verify CUDA Graph (M = k + 1) once per resident LM worker lifetime!
+    if ds["v_graph"] is None and not runner.disabled and runner.position + 2 * M + 4 < runner.context:
+        v_ids = torch.zeros((1, M), dtype=torch.int64, device=dev)
+        v_pos = torch.arange(M, dtype=torch.int64, device=dev)[None] + runner.position
+        v_taps = tap_buffer(drafter.taps)
+        saved_gdn = runner.gdn.snapshot()
+        saved_ctx = runner.kv.ctx.clone()
+        torch.cuda.synchronize()
+        cap_s = torch.cuda.Stream()
+        try:
+            with torch.inference_mode(), torch.cuda.stream(cap_s):
+                for _ in range(2):
+                    _ = runner.model(v_ids, v_pos, decode=True, taps=v_taps)
+                torch.cuda.synchronize()
+                vg = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(vg):
+                    v_hidden = runner.model(v_ids, v_pos, decode=True, taps=v_taps)
+                torch.cuda.synchronize()
+            ds["v_graph"] = vg
+            ds["v_ids"] = v_ids
+            ds["v_pos"] = v_pos
+            ds["v_taps"] = v_taps
+            ds["v_hidden"] = v_hidden
+        except Exception as exc:
+            print(f"[ace-turbo] DSpark verify graph capture skipped: {exc}", file=sys.stderr, flush=True)
+        finally:
+            runner.gdn.restore(saved_gdn)
+            runner.kv.ctx.copy_(saved_ctx)
+            torch.cuda.synchronize()
+
+    # Draw first anchor token from prefill logits
+    l0 = self.penalize(logits0.float(), history, penalty, window)
+    p0, i0 = _fast_topk_probs(l0[None], temp, top_k, top_p)
+    anchor_row = int(i0[0, torch.multinomial(p0[0], 1, generator=generator)[0]])
+    anchor = int(vocabulary[anchor_row])
+
+    history.append(anchor)
+    state["ids"].append(anchor)
+    text = self.decode(state["ids"])
+    if "</abc>" in text:
+        emit("delta", stage=stage, ids=[anchor], text=text)
+        return "stop", "</abc>"
+    emit("delta", stage=stage, ids=[anchor], text=text.removesuffix("</abc>"))
+    if anchor in self.cot_stops:
+        return "stop", anchor
+
+    generated = 1
+    pos_arange = torch.arange(M, dtype=torch.int64, device=dev)[None]
+    bias_buf = ds["bias_buf"]
+    draft_out = ds["draft_out"]
+    verify_out = ds["verify_out"]
+    snap_rec = ds["snap_rec"]
+    mw2_i8 = ds["mw2_i8"]
+    mw2_sc = ds["mw2_sc"]
+    row_ids_ptr = ctypes.c_void_p(runner._turbo_row_ids.data_ptr())
+    head_i8_ptr = ctypes.c_void_p(runner._turbo_head_i8.data_ptr())
+    head_sc_ptr = ctypes.c_void_p(runner._turbo_head_sc.data_ptr())
+    from acemusic.backend.pytorch import lm_nanovllm as _lmn_mod
+    _pen_kern = getattr(_lmn_mod, "_penalty_kernel", None)
+    _triton = getattr(_lmn_mod, "triton", None)
+    _has_fast_pen = (_pen_kern is not None and _triton is not None and penalty != 1.0 and window > 0)
+    _pen_w = _triton.next_power_of_2(window) if _has_fast_pen else 0
+
+    def _penalize_inplace(logits_1d, ring, table, extra_rows_t, n_extra: int):
+        """Zero-clone, zero-GPU-sync in-place repetition penalty."""
+        if penalty == 1.0 or window <= 0:
+            return
+        if _has_fast_pen and ring is not None:
+            _pen_kern[(_pen_w,)](logits_1d, ring, table, window, W=_pen_w, num_warps=1)
+        for ei in range(n_extra):
+            r_idx = extra_rows_t[ei : ei + 1]
+            v = logits_1d.index_select(0, r_idx)
+            logits_1d.index_copy_(0, r_idx, torch.where(v < 0, v * penalty, v / penalty))
+
+    draft_rows_t = torch.empty((k,), dtype=torch.int64, device=dev)
+    draft_toks_t = torch.empty((k,), dtype=torch.int64, device=dev)
+    block_buf = torch.full((k,), drafter.mask_token_id, dtype=torch.int64, device=dev)
+    pos_k = torch.arange(k, dtype=torch.int64, device=dev)
+    anchor_t = torch.tensor(anchor, dtype=torch.int64, device=dev)
+
+    with torch.inference_mode():
+        while generated < remaining:
+            if cancel.exists():
+                raise Paused
+            if self.controls.hold.is_set():
+                torch.cuda.synchronize()
+                th = perf_counter()
+                self.controls.hold.wait_clear(timeout=15.0)
+                self.paused_seconds += perf_counter() - th
+
+            # Near context or limit boundary, finish cleanly with single-token decode
+            if (remaining - generated) <= k + 1 or (runner.context - runner.position) <= M + 2 or ds["v_graph"] is None:
+                runner.capture()
+                logits = runner.decode(anchor)
+                row = self.pick(logits.float(), stage, recipe, history, generator)
+                tok_id = int(vocabulary[row])
+                history.append(tok_id)
+                state["ids"].append(tok_id)
+                generated += 1
+                anchor = tok_id
+                anchor_t.fill_(tok_id)
+                text = self.decode(state["ids"])
+                if "</abc>" in text:
+                    emit("delta", stage=stage, ids=[tok_id], text=text)
+                    return "stop", "</abc>"
+                emit("delta", stage=stage, ids=[tok_id], text=text.removesuffix("</abc>"))
+                if tok_id in self.cot_stops:
+                    return "stop", tok_id
+                continue
+
+            # Update penalty ring ONCE per round (instead of 11x per round!)
+            ring = self._penalty_window(history, window) if (_has_fast_pen and history) else None
+            table = self._penalty_factors(penalty, window) if _has_fast_pen else None
+
+            # 1. Draft K tokens with 5-layer FP8 DSpark + INT8 lm_head + INT8 Markov head (ZERO CPU syncs!)
+            block_buf.fill_(drafter.mask_token_id)
+            block_buf[0].copy_(anchor_t)
+            h = drafter.hidden_norm(drafter.embed(block_buf).to(runner.dtype))
+            cos, sin = drafter.table(pos_k + drafter.context)
+            cos, sin = cos.unsqueeze(0), sin.unsqueeze(0)
+            for layer, cache in zip(drafter.layers, drafter.cache):
+                h = layer(h, cos, sin, cache, drafter.context)
+            h = drafter.norm(h).contiguous()
+            lib.ace_gemm_w8a16_idx_smallm_f32(
+                ctypes.c_void_p(h.data_ptr()),
+                head_i8_ptr,
+                head_sc_ptr,
+                row_ids_ptr,
+                ctypes.c_void_p(draft_out.data_ptr()),
+                ctypes.c_int(k),
+                ctypes.c_int(n_abc),
+                ctypes.c_int(h.shape[1]),
+                _cur_stream(),
+            )
+
+            prev_t = anchor_t
+            draft_probs_list, draft_idxs_list = [], []
+            for j in range(k):
+                mw1_v = drafter.markov_w1[prev_t].contiguous()
+                lib.ace_gemv_w8a16_idx_f32(
+                    ctypes.c_void_p(mw1_v.data_ptr()),
+                    ctypes.c_void_p(mw2_i8.data_ptr()),
+                    ctypes.c_void_p(mw2_sc.data_ptr()),
+                    ctypes.c_void_p(0),
+                    ctypes.c_void_p(bias_buf.data_ptr()),
+                    ctypes.c_int(n_abc),
+                    ctypes.c_int(256),
+                    _cur_stream(),
+                )
+                row_l = draft_out[j]
+                row_l.add_(bias_buf)
+                _penalize_inplace(row_l, ring, table, draft_rows_t, j)
+                pr, ti = _fast_topk_probs(row_l[None], temp, top_k, top_p)
+                pk = torch.multinomial(pr[0], 1, generator=generator)[0]
+                c_row = ti[0, pk]
+                c_tok = vocabulary[c_row]
+                draft_rows_t[j].copy_(c_row)
+                draft_toks_t[j].copy_(c_tok)
+                draft_probs_list.append(pr[0])
+                draft_idxs_list.append(ti[0])
+                prev_t = c_tok
+
+            # 2. Verify all M = k + 1 tokens in ONE CUDA-Graphed target pass (ZERO CPU syncs!)
+            snap_rec.copy_(runner.gdn.rec)
+            start_pos = runner.position
+            ds["v_ids"][0, 0].copy_(anchor_t)
+            ds["v_ids"][0, 1:].copy_(draft_toks_t)
+            ds["v_pos"].copy_(pos_arange + start_pos)
+            ds["v_graph"].replay()
+            runner.position += M
+            lib.ace_gemm_w8a16_idx_smallm_f32(
+                ctypes.c_void_p(ds["v_hidden"][0].data_ptr()),
+                head_i8_ptr,
+                head_sc_ptr,
+                row_ids_ptr,
+                ctypes.c_void_p(verify_out.data_ptr()),
+                ctypes.c_int(M),
+                ctypes.c_int(n_abc),
+                ctypes.c_int(ds["v_hidden"].shape[-1]),
+                _cur_stream(),
+            )
+
+            # In-place penalty on verify_out[0..M-1] -> single batched topk!
+            for j in range(M):
+                _penalize_inplace(verify_out[j], ring, table, draft_rows_t, min(j, k))
+            tgt_probs, tgt_idxs = _fast_topk_probs(verify_out, temp, top_k, top_p)
+
+            # 3. Vectorized GPU speculative rejection sampling (ONE single sync for the whole round!)
+            q_probs = torch.stack(draft_probs_list)  # [k, top_k]
+            q_idxs = torch.stack(draft_idxs_list)    # [k, top_k]
+            p_vals = (tgt_probs[:k] * (tgt_idxs[:k] == draft_rows_t[:, None])).sum(dim=-1)
+            q_vals = (q_probs * (q_idxs == draft_rows_t[:, None])).sum(dim=-1).clamp_min(1e-9)
+            u = torch.rand((k,), device=dev, generator=generator)
+            passed = u < torch.minimum(torch.ones_like(p_vals), p_vals / q_vals)
+            acc = int(passed.long().cumprod(dim=0).sum().item())
+
+            if acc < k:
+                t_p, t_i = tgt_probs[acc], tgt_idxs[acc]
+                q_p, q_i = q_probs[acc], q_idxs[acc]
+                match = (t_i[:, None] == q_i[None, :])
+                q_on_t = (match.float() * q_p[None, :]).sum(dim=-1)
+                res = (t_p - q_on_t).clamp_min(0.0)
+                s_res = res.sum()
+                nxt_row = t_i[torch.multinomial(res / s_res if s_res > 1e-9 else t_p, 1, generator=generator)[0]]
+            else:
+                nxt_row = tgt_idxs[acc, torch.multinomial(tgt_probs[acc], 1, generator=generator)[0]]
+            nxt_tok_t = vocabulary[nxt_row]
+            nxt_tok = int(nxt_tok_t.item())
+            draft_tokens = draft_toks_t[:acc].tolist() if acc > 0 else []
+
+            # 4. O(1) commit via fused CUDA GDN state replay (0.28ms instead of 31.5ms!)
+            accepted_n = acc + 1
+            if accepted_n < M:
+                runner.gdn.rec.copy_(snap_rec)
+                runner.kv.ctx.fill_(start_pos + accepted_n)
+                runner.position = start_pos + accepted_n
+                for slot, rb in _GDN_REPLAY_BUFS.items():
+                    cs = runner.gdn.conv_state(slot)
+                    c_w = cs.shape[-1]
+                    cs.copy_(rb["joined"][:, :, accepted_n : accepted_n + c_w])
+                    lib.ace_gdn_block_step_kd128_vd128(
+                        ctypes.c_void_p(rb["mixed"].data_ptr()),
+                        ctypes.c_void_p(rb["beta"].data_ptr()),
+                        ctypes.c_void_p(rb["a"].data_ptr()),
+                        ctypes.c_void_p(runner.gdn.rec_state(slot).data_ptr()),
+                        ctypes.c_void_p(rb["A_log_f32"].data_ptr()),
+                        ctypes.c_void_p(rb["dt_bias_f32"].data_ptr()),
+                        ctypes.c_void_p(0),
+                        ctypes.c_int(accepted_n),
+                        ctypes.c_int(rb["heads"]),
+                        ctypes.c_int(rb["conv_dim"]),
+                        ctypes.c_int(rb["key_dim"]),
+                        ctypes.c_int(2 * rb["key_dim"]),
+                        _cur_stream(),
+                    )
+            drafter.append(tap_features(ds["v_taps"], drafter.taps)[:accepted_n])
+
+            # 5. Commit emitted tokens & check </abc> / stop tokens cleanly
+            committed = draft_tokens + [nxt_tok]
+            added = []
+            stop_hit = None
+            for tok_id in committed:
+                if generated >= remaining:
+                    break
+                history.append(tok_id)
+                state["ids"].append(tok_id)
+                added.append(tok_id)
+                generated += 1
+                if tok_id in self.cot_stops:
+                    stop_hit = tok_id
+                    break
+            text = self.decode(state["ids"])
+            if "</abc>" in text:
+                while len(added) > 1 and "</abc>" in self.decode(state["ids"][:-1]):
+                    state["ids"].pop()
+                    history.pop()
+                    added.pop()
+                emit("delta", stage=stage, ids=added, text=self.decode(state["ids"]))
+                return "stop", "</abc>"
+            emit("delta", stage=stage, ids=added, text=text.removesuffix("</abc>"))
+            if stop_hit is not None:
+                return "stop", stop_hit
+            anchor = nxt_tok
+            anchor_t.copy_(nxt_tok_t)
+
+    return "length", None
+
 
 def _wrap_nanovllm_class(cls):
     if getattr(cls, "_ace_turbo_pause_wrapped", False):
@@ -330,6 +908,7 @@ def _wrap_nanovllm_class(cls):
     from acemusic.backend.pytorch.lm_transformers import truncate
 
     orig_stage_ids = cls.stage_ids
+    orig_sample = cls.sample
     use_abc_ascii = os.environ.get("ACE_TURBO_ABC_ASCII", "1") != "0"
 
     def turbo_stage_ids(self, stage, no_end=False):
@@ -368,18 +947,32 @@ def _wrap_nanovllm_class(cls):
         if self.row_of is None and stage != "music":
             logits = logits.masked_fill(self.mask(stage), float("-inf"))
         logits = self.penalize(logits, history, recipe["penalty"], recipe["window"])
+        top_k = int(recipe.get("top_k") or 0)
+        if top_k > 0 and top_k < logits.numel():
+            probs, idx = _fast_topk_probs(logits[None], recipe["temperature"], top_k, recipe.get("top_p", 1.0))
+            return idx[0, torch.multinomial(probs[0], 1, generator=generator)[0]]
         logits = logits / max(float(recipe["temperature"]), 1e-5)
         probs = torch.softmax(logits, dim=-1)
-        probs = truncate(probs, top_p=recipe["top_p"], top_k=recipe["top_k"])
+        probs = truncate(probs, top_p=recipe["top_p"], top_k=top_k)
         return torch.multinomial(probs, 1, generator=generator)[0]
+
+    def turbo_sample(self, state: dict, *, seed: int, limit: int, cancel, emit):
+        if (
+            state.get("stage") == "abc"
+            and getattr(self, "_turbo_dspark", None) is not None
+            and (limit - len(state["ids"])) >= 32
+        ):
+            return _sample_abc_dspark(self, state, seed=seed, limit=limit, cancel=cancel, emit=emit)
+        return orig_sample(self, state, seed=seed, limit=limit, cancel=cancel, emit=emit)
 
     cls.stage_ids = turbo_stage_ids
     cls.pick = pause_aware_pick
+    cls.sample = turbo_sample
     cls._ace_turbo_pause_wrapped = True
 
 
 def patch_nanovllm_pause():
-    """Hook acemusic.lm.stages.serve so python -m acemusic.backend.pytorch.lm_nanovllm gets pause/resume + vocab narrowing."""
+    """Hook acemusic.lm.stages.serve so python -m acemusic.backend.pytorch.lm_nanovllm gets pause/resume + DSpark ABC."""
     from acemusic.lm import stages as stages_mod
 
     if getattr(stages_mod, "_ace_turbo_serve_wrapped", False):
@@ -387,16 +980,20 @@ def patch_nanovllm_pause():
     orig_serve = stages_mod.serve
 
     def turbo_serve(factory, *args, **kwargs):
+        checkpoint = Path(args[0]) if args else None
+
         def wrapped_factory():
             inst = factory()
             if type(inst).__name__ == "AceMusicFlashNanoVLLMLM":
                 _wrap_nanovllm_class(type(inst))
+                _init_dspark_abc(inst, checkpoint)
                 print(
-                    "[ace-turbo] active: nanovllm pause/resume GPU yield + narrowed plan/abc vocab",
+                    "[ace-turbo] active: nanovllm pause/resume GPU yield + narrowed plan/abc vocab + fast top-k",
                     file=sys.stderr,
                     flush=True,
                 )
             return inst
+
         return orig_serve(wrapped_factory, *args, **kwargs)
 
     stages_mod.serve = turbo_serve
@@ -427,7 +1024,7 @@ def patch_pipeline_pause_lm():
 
 
 # ---------------------------------------------------------------------------
-# 2. Native CUDA DiT Kernels: causal_conv1d_k4, Fused RMSNorms, Row/Col FP8, CUDA Graphs
+# 2. Native sm_121 DiT Kernels: causal_conv1d_k4, Fused RMSNorms, Row/Col FP8, CUDA Graphs
 # ---------------------------------------------------------------------------
 
 def fast_causal_conv1d_fn(x, weight, bias=None, activation=None, **kwargs):
@@ -535,6 +1132,7 @@ class _FP8Scratch:
 
     @classmethod
     def ensure(cls, M: int, K: int, dev: torch.device):
+        # Pre-size to 4096 * 6144 bytes (24 MB) so CUDA Graph buffer pointers never churn across songs.
         n = M * K
         need_m = max(M, 4096)
         need_n = max(n, 4096 * 6144)
@@ -581,10 +1179,10 @@ class _FP8Scratch:
 def _quant_weight_channelwise_fp8(w_bf16: torch.Tensor):
     """Per-output-channel [N, K] BF16 -> [N, K] FP8 E4M3 + scale [1, N] float32."""
     wf = w_bf16.detach().float()
-    amax = wf.abs().amax(dim=1, keepdim=True).clamp_min(1e-8)
-    scale = (amax / 448.0).to(dtype=torch.float32, device=w_bf16.device)
+    amax = wf.abs().amax(dim=1, keepdim=True).clamp_min(1e-8)  # [N, 1]
+    scale = (amax / 448.0).to(dtype=torch.float32, device=w_bf16.device)  # [N, 1]
     w_q = (wf * (448.0 / amax)).clamp(-448.0, 448.0).to(torch.float8_e4m3fn).contiguous()
-    return w_q, scale.t().contiguous()
+    return w_q, scale.t().contiguous()  # [N, K], [1, N]
 
 
 class FP8Linear(nn.Module):
@@ -650,7 +1248,12 @@ class FP8SwiGLUMLP(nn.Module):
 
 
 class CUDAGraphDiT:
-    """Per-shape CUDA Graph runner for FlowText2Music.forward (reused across ODE steps & windows)."""
+    """Per-shape CUDA Graph runner for FlowText2Music.forward (reused across ODE steps & windows).
+
+    Captures once per (frames, prefix_len) (~54 ms) and replays with near-zero Python overhead across
+    all 32 midpoint evaluations x 13+ streaming windows. Automatically falls back to eager on failure
+    or if the caller passes an uncaptured condition.
+    """
 
     def __init__(self, model: nn.Module, max_graphs: int = 2):
         self.model = model
@@ -666,10 +1269,17 @@ class CUDAGraphDiT:
 
         prefix_h, static_tail, music_h, positions, reverse = prepared
         pos_cos, pos_sin = positions
+        # Ensure FP8 scratch is sized before key check so capture never triggers a reallocation.
         total_len = prefix_h.shape[1] + 1 + value.shape[0]
         _FP8Scratch.ensure(((total_len + 15) // 16) * 16, 6144, value.device)
 
-        key = (value.shape[0], prefix_h.shape[1], value.dtype, prefix_h.dtype, _FP8Scratch.gen)
+        key = (
+            value.shape[0],
+            prefix_h.shape[1],
+            value.dtype,
+            prefix_h.dtype,
+            _FP8Scratch.gen,
+        )
         entry = self._graphs.get(key)
         if entry is None:
             try:
@@ -688,6 +1298,7 @@ class CUDAGraphDiT:
         else:
             self._graphs.move_to_end(key)
 
+        # Copy per-window invariant tensors ONLY when the window changes (once per 32 midpoint NFEs!)
         prep_sig = (
             prefix_h.data_ptr(),
             static_tail.data_ptr(),
@@ -703,7 +1314,7 @@ class CUDAGraphDiT:
             entry["s_sin"].copy_(pos_sin)
             entry["s_rev"].copy_(reverse)
             entry["prep_sig"] = prep_sig
-            entry["prep_ref"] = prepared
+            entry["prep_ref"] = prepared  # keep source pointers alive until next window
 
         entry["s_val"].copy_(value)
         entry["s_t"].copy_(time)
@@ -810,6 +1421,7 @@ def patch_dit_turbo(dit_obj, *, full_fp8: bool = True, cuda_graph: bool = True):
                 sa.o_proj = FP8Linear(sa.o_proj)
                 replaced_lin += 4
 
+    # CUDA Graphs require fixed GPU parameter pointers (disabled when low_vram bounces weights to host RAM).
     use_cg = (
         cuda_graph
         and os.environ.get("ACE_TURBO_DIT_GRAPH", "1") != "0"

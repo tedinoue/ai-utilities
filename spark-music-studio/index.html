@@ -1677,7 +1677,7 @@ function selectAlbum(id) {
 async function createNewAlbum() {
   const title = prompt('New Album Title:', 'Untitled Album');
   if (title === null) return;
-  const artist = prompt('Album Artist (optional — e.g. Liz, Cynthia, Various Artists):', '') || '';
+  const artist = prompt('Album Artist (optional — e.g. Artist Name, Various Artists):', '') || '';
   const r = await fetch('/api/albums', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1869,7 +1869,7 @@ function renderAlbumEditor() {
         </div>
         <div>
           <label>Artist / Ensemble</label>
-          <input type="text" id="albArtist" list="artistList" value="${esc(alb.artist || '')}" placeholder="e.g. Liz, Cynthia, The Quad">
+          <input type="text" id="albArtist" list="artistList" value="${esc(alb.artist || '')}" placeholder="e.g. Artist Name, Various Artists">
         </div>
         <div>
           <label>Liner Notes / Description</label>
