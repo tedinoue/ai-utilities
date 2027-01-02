@@ -1154,7 +1154,7 @@ func (s *Studio) defaultsPath() string {
 
 func (s *Studio) loadDefaults() RenderDefaults {
 	def := RenderDefaults{
-		Sampler:     "euler",
+		Sampler:     "ab3",
 		ABC:         true,
 		MaxOutroSec: 10,
 	}
@@ -1164,7 +1164,7 @@ func (s *Studio) loadDefaults() RenderDefaults {
 	}
 	_ = json.Unmarshal(b, &def)
 	if def.Sampler != "euler" && def.Sampler != "ab3" && def.Sampler != "midpoint" {
-		def.Sampler = "euler"
+		def.Sampler = "ab3"
 	}
 	if def.Hissyfilter < 0 || def.Hissyfilter > 1 {
 		def.Hissyfilter = 0
@@ -1180,7 +1180,7 @@ func (s *Studio) loadDefaults() RenderDefaults {
 
 func (s *Studio) saveDefaults(d RenderDefaults) error {
 	if d.Sampler == "" {
-		d.Sampler = "euler"
+		d.Sampler = "ab3"
 	}
 	if d.Sampler != "euler" && d.Sampler != "ab3" && d.Sampler != "midpoint" {
 		return fmt.Errorf("sampler must be euler, ab3, or midpoint")
