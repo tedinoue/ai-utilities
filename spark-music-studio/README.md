@@ -9,7 +9,7 @@ See [WHITEPAPER.md](WHITEPAPER.md) for the complete architecture, on-demand VRAM
 - **Single static Go binary (~5 MB, ~2–3 MB RAM, 0 GB idle VRAM):** Spawns `acemusic.generate` on demand and releases GPU memory as soon as each track finishes.
 - **3-pane web studio UI:** Create form (title, style prompt + quick genre presets, lyrics, ABC planning toggle, seed, duration) · Library with live job progress & persistent player · Live-highlighting Lyrics panel (click any line to seek).
 - **Melody-preserving ABC Remix:** Every ACE Flash track automatically saves its `score.abc`. Click **Remix** on any `🎼 ABC` track and keep **`🎼 Keep original melody`** checked to re-orchestrate the exact melody and chords in a brand-new genre or instrumentation.
-- **Optional automatic lyric sync (`sync_lyrics.py`):** Uses WhisperX word timestamps + global Needleman-Wunsch DP alignment so repeated choruses and quiet outros stay locked in sync.
+- **Ultra-fast automatic lyric sync & outro fade cap (`sync_lyrics.py`):** Auto-detects sibling **[`parakeet-turbo`](../parakeet-turbo/)** (pure C++/CUDA Parakeet-TDT-0.6B-v3 running at **~550–700× real-time** — `<0.5 s` warm per 4-minute song!) with automatic WhisperX fallback, paired with global Needleman-Wunsch DP alignment and a configurable **Max Outro Fade** cap (default `10 s` smooth fade-out).
 - **Optional shareable MP4 video export (`export_video.py`):** Renders a 720p 30fps MP4 with a 3D perspective receding spectrum terrain, burned-in closed captions, and an embedded `mov_text` subtitle track (NVENC hardware encoding with automatic `libx264` fallback).
 
 ---

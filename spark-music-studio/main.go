@@ -27,7 +27,7 @@ import (
 //go:embed index.html
 var indexHTML string
 
-const studioVersion = "1.5.4"
+const studioVersion = "1.5.5"
 
 type RenderDefaults struct {
 	Sampler       string  `json:"sampler"`
@@ -815,23 +815,25 @@ afterExec:
 		_ = os.WriteFile(filepath.Join(outDir, "meta.json"), mb, 0o644)
 	}
 
-	// Non-blocking background WhisperX lyric alignment (+ optional outro fade cap)
-	if strings.TrimSpace(job.Lyrics) != "" && s.cfg.WhisperXPython != "" {
+	// Non-blocking background lyric alignment (+ optional outro fade cap; prefers Parakeet-Turbo, falls back to WhisperX)
+	if strings.TrimSpace(job.Lyrics) != "" {
 		syncScript := s.resolveScript("sync_lyrics.py")
+		syncPy := s.cfg.WhisperXPython
+		if syncPy == "" || !fileExists(syncPy) {
+			syncPy = "python3"
+		}
 		if syncScript != "" {
-			if _, err := os.Stat(s.cfg.WhisperXPython); err == nil {
-				maxOutro := s.loadDefaults().MaxOutroSec
-				go func(py, script, dir string, outroCap float64) {
-					s.syncMu.Lock()
-					defer s.syncMu.Unlock()
-					args := []string{script}
-					if outroCap > 0 {
-						args = append(args, "--max-outro", fmt.Sprintf("%.1f", outroCap))
-					}
-					args = append(args, dir)
-					_ = exec.Command(py, args...).Run()
-				}(s.cfg.WhisperXPython, syncScript, outDir, maxOutro)
-			}
+			maxOutro := s.loadDefaults().MaxOutroSec
+			go func(py, script, dir string, outroCap float64) {
+				s.syncMu.Lock()
+				defer s.syncMu.Unlock()
+				args := []string{script}
+				if outroCap > 0 {
+					args = append(args, "--max-outro", fmt.Sprintf("%.1f", outroCap))
+				}
+				args = append(args, dir)
+				_ = exec.Command(py, args...).Run()
+			}(syncPy, syncScript, outDir, maxOutro)
 		}
 	}
 
