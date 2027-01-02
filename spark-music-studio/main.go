@@ -27,7 +27,7 @@ import (
 //go:embed index.html
 var indexHTML string
 
-const studioVersion = "1.5.5"
+const studioVersion = "1.5.6"
 
 type RenderDefaults struct {
 	Sampler       string  `json:"sampler"`
@@ -61,6 +61,7 @@ type TrackMeta struct {
 	AudioURL    string     `json:"audio_url"`
 	VideoURL    string     `json:"video_url,omitempty"`
 	HasScore    bool       `json:"has_score,omitempty"`
+	Starred     bool       `json:"starred,omitempty"`
 	SizeMB      float64    `json:"size_mb"`
 	Sync        []SyncLine `json:"sync,omitempty"`
 }
@@ -1304,8 +1305,9 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req struct {
-			Artist *string `json:"artist"`
-			Title  *string `json:"title"`
+			Artist  *string `json:"artist"`
+			Title   *string `json:"title"`
+			Starred *bool   `json:"starred"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
@@ -1327,6 +1329,9 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Artist != nil {
 			tm.Artist = strings.TrimSpace(*req.Artist)
+		}
+		if req.Starred != nil {
+			tm.Starred = *req.Starred
 		}
 		mb, err := json.MarshalIndent(tm, "", "  ")
 		if err != nil {
@@ -1362,6 +1367,15 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil || !st.IsDir() {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": "track not found"})
 			return
+		}
+		if r.URL.Query().Get("force") != "1" {
+			if mb, err := os.ReadFile(filepath.Join(targetAbs, "meta.json")); err == nil {
+				var tm TrackMeta
+				if json.Unmarshal(mb, &tm) == nil && tm.Starred {
+					writeJSON(w, http.StatusConflict, map[string]any{"error": "track is starred — unstar it first to delete"})
+					return
+				}
+			}
 		}
 		if err := os.RemoveAll(targetAbs); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": fmt.Sprintf("delete failed: %v", err)})

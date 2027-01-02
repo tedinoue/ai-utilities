@@ -162,6 +162,16 @@
     border-radius: 7px; padding: 3px 8px; font-size: 11px; cursor: pointer; text-decoration: none;
   }
   .icon-btn:hover { color: var(--text); border-color: var(--dim); }
+  .track.starred { border-color: rgba(245,197,66,0.45); background: linear-gradient(90deg, rgba(245,197,66,0.06), var(--card) 35%); }
+  .star-btn {
+    background: transparent; border: 1px solid transparent; color: var(--dim);
+    border-radius: 6px; padding: 1px 5px; font-size: 14px; line-height: 1; cursor: pointer;
+    transition: transform .12s, color .15s;
+  }
+  .star-btn:hover { color: #f5c542; transform: scale(1.12); }
+  .star-btn.on { color: #f5c542; text-shadow: 0 0 8px rgba(245,197,66,0.45); }
+  .icon-btn.del-locked { opacity: 0.35; cursor: not-allowed; }
+  .icon-btn.del-locked:hover { color: var(--dim); border-color: var(--border); }
   .seg-group {
     display: inline-flex; background: var(--panel); border: 1px solid var(--border);
     border-radius: 8px; padding: 2px; gap: 2px;
@@ -511,6 +521,7 @@
       <div style="display:flex;align-items:center;gap:8px">
         <div class="seg-group" role="group" aria-label="Library grouping">
           <button class="seg-btn" id="viewAllBtn" onclick="setGroupMode('all')">All</button>
+          <button class="seg-btn" id="viewStarBtn" onclick="setGroupMode('starred')">★ Starred</button>
           <button class="seg-btn" id="viewArtistBtn" onclick="setGroupMode('artist')">By Artist</button>
         </div>
         <button class="icon-btn" onclick="loadAll()">Refresh</button>
@@ -1171,6 +1182,10 @@ async function deleteTrack(id, ev) {
   if (ev) ev.stopPropagation();
   const t = tracks.find(x => x.id === id);
   if (!t) return;
+  if (t.starred) {
+    alert('"' + t.title + '" is starred as a keeper. Click ★ to unstar it first if you really want to delete it.');
+    return;
+  }
   if (!confirm('Delete "' + t.title + '" permanently from the music library?')) return;
   try {
     const res = await fetch('/api/tracks?id=' + encodeURIComponent(id), { method: 'DELETE' });
@@ -1201,9 +1216,37 @@ async function deleteTrack(id, ev) {
 }
 
 function setGroupMode(mode) {
-  groupMode = mode === 'artist' ? 'artist' : 'all';
+  groupMode = (mode === 'artist' || mode === 'starred') ? mode : 'all';
   localStorage.setItem('sms_group_mode', groupMode);
   renderTracks();
+}
+
+async function toggleStar(id, ev) {
+  if (ev) ev.stopPropagation();
+  const t = tracks.find(x => x.id === id);
+  if (!t) return;
+  const next = !t.starred;
+  t.starred = next;
+  renderTracks();
+  try {
+    const r = await fetch('/api/tracks?id=' + encodeURIComponent(id), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ starred: next })
+    });
+    const d = await r.json();
+    if (!r.ok) {
+      t.starred = !next;
+      renderTracks();
+      alert(d.error || 'Failed to update star');
+    } else if (d.track) {
+      t.starred = !!d.track.starred;
+    }
+  } catch (e) {
+    t.starred = !next;
+    renderTracks();
+    alert('Star error: ' + e);
+  }
 }
 
 function toggleArtistGroup(name) {
@@ -1239,10 +1282,10 @@ function renderTrackCard(t) {
   const artPill = t.artist
     ? `<span class="artist-pill" onclick="editTrackArtist('${esc(t.id)}', event)" title="Click to change artist">👤 ${esc(t.artist)}</span>`
     : `<span class="artist-pill empty" onclick="editTrackArtist('${esc(t.id)}', event)" title="Click to assign an artist">+ Artist</span>`;
-  return `<div class="track ${active ? 'active' : ''}" onclick="selectTrack('${esc(t.id)}', true)">
+  return `<div class="track ${active ? 'active' : ''}${t.starred ? ' starred' : ''}" onclick="selectTrack('${esc(t.id)}', true)">
     <button class="play-btn" onclick="event.stopPropagation(); selectTrack('${esc(t.id)}', true)">${playing ? '⏸' : '▶'}</button>
     <div>
-      <div class="track-title">${esc(t.title)} ${artPill} <span class="badge">${esc(t.engine)}</span>${t.has_score ? ' <span class="badge" title="Saved ABC score available for melody-preserving remix">🎼 ABC</span>' : ''}</div>
+      <div class="track-title"><button class="star-btn ${t.starred ? 'on' : ''}" onclick="toggleStar('${esc(t.id)}', event)" title="${t.starred ? 'Starred keeper (protected from delete — click to unstar)' : 'Star as keeper (protects from accidental delete)'}" aria-label="${t.starred ? 'Unstar song' : 'Star song'}">${t.starred ? '★' : '☆'}</button> ${esc(t.title)} ${artPill} <span class="badge">${esc(t.engine)}</span>${t.has_score ? ' <span class="badge" title="Saved ABC score available for melody-preserving remix">🎼 ABC</span>' : ''}</div>
       <div class="track-style">${esc(t.style || 'Local render')}</div>
     </div>
     <div class="track-meta">
@@ -1253,17 +1296,23 @@ function renderTrackCard(t) {
         <button class="icon-btn" onclick="extendTrack('${esc(t.id)}', event)" title="Extend or re-render from this audio">Extend</button>
         <button class="icon-btn" onclick="exportVideo('${esc(t.id)}', this, event)">${t.video_url ? 'MP4 ↓' : 'Video 🎬'}</button>
         <a class="icon-btn" href="${esc(t.audio_url)}" download="${esc(t.id)}.wav" onclick="event.stopPropagation()">WAV ↓</a>
-        <button class="icon-btn" onclick="deleteTrack('${esc(t.id)}', event)" title="Delete song from library" aria-label="Delete song">🗑</button>
+        <button class="icon-btn${t.starred ? ' del-locked' : ''}" onclick="deleteTrack('${esc(t.id)}', event)" title="${t.starred ? 'Starred keeper — unstar before deleting' : 'Delete song from library'}" aria-label="Delete song">🗑</button>
       </div>
     </div>
   </div>`;
 }
 
 function renderTracks() {
-  document.getElementById('libCount').textContent = tracks.length + ' tracks';
+  const starCount = tracks.filter(t => t.starred).length;
+  document.getElementById('libCount').textContent = tracks.length + ' tracks' + (starCount ? ' · ★ ' + starCount : '');
   const allBtn = document.getElementById('viewAllBtn');
+  const starBtn = document.getElementById('viewStarBtn');
   const artBtn = document.getElementById('viewArtistBtn');
-  if (allBtn) allBtn.classList.toggle('on', groupMode !== 'artist');
+  if (allBtn) allBtn.classList.toggle('on', groupMode === 'all');
+  if (starBtn) {
+    starBtn.classList.toggle('on', groupMode === 'starred');
+    starBtn.textContent = starCount ? '★ Starred (' + starCount + ')' : '★ Starred';
+  }
   if (artBtn) artBtn.classList.toggle('on', groupMode === 'artist');
 
   const artistSet = new Set();
@@ -1275,6 +1324,13 @@ function renderTracks() {
   }
 
   const list = document.getElementById('trackList');
+  if (groupMode === 'starred') {
+    const starred = tracks.filter(t => t.starred);
+    list.innerHTML = starred.length
+      ? starred.map(renderTrackCard).join('')
+      : '<div class="lp-empty">No starred tracks yet — click ☆ on any keeper to protect and bookmark it.</div>';
+    return;
+  }
   if (groupMode !== 'artist') {
     list.innerHTML = tracks.map(renderTrackCard).join('');
     return;
