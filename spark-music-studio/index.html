@@ -750,7 +750,7 @@ function esc(s) {
 // otherwise falls back to weighted pacing with a 3-line highlight window.
 function renderLyricsPanel(track) {
   document.getElementById('lpTitle').textContent = track.title;
-  document.getElementById('lpStyle').textContent = track.style || track.engine;
+  document.getElementById('lpStyle').textContent = (track.created_at ? track.created_at + ' · ' : '') + (track.style || track.engine);
   const body = document.getElementById('lpBody');
   lyricTimeline = [];
   activeLineIdx = -1;
@@ -1236,7 +1236,7 @@ function renderTrackCard(t) {
       <div class="track-style">${esc(t.style || 'Local render')}</div>
     </div>
     <div class="track-meta">
-      <div>${fmt(t.duration_sec)} · ${t.size_mb.toFixed(1)} MB</div>
+      <div>${fmt(t.duration_sec)} · ${t.size_mb.toFixed(1)} MB${t.created_at ? ' · <span title="Created ' + esc(t.created_at) + '">' + esc(t.created_at) + '</span>' : ''}</div>
       <div class="track-actions">
         <button class="icon-btn" onclick="reuseTrack('${esc(t.id)}', event)">Remix</button>
         <button class="icon-btn" onclick="useStyleRef('${esc(t.id)}', event)" title="Use 20s of this track as a style/production reference">Style Ref</button>
