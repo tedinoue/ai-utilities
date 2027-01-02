@@ -296,6 +296,88 @@
   .p-bar { width: 100%; display: flex; align-items: center; gap: 10px; font-size: 11px; color: var(--dim); }
   input[type="range"] { flex: 1; accent-color: var(--accent); cursor: pointer; }
   .p-right { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+
+  /* Top Nav Tabs & Dedicated Albums Page */
+  .nav-tabs {
+    display: inline-flex; background: var(--bg); border: 1px solid var(--border);
+    border-radius: 10px; padding: 3px; gap: 3px; margin-left: 10px;
+  }
+  .nav-tab {
+    background: transparent; border: none; color: var(--dim);
+    border-radius: 7px; padding: 5px 13px; font-size: 12px; font-weight: 700; cursor: pointer;
+    transition: all .15s; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .nav-tab:hover { color: var(--text); }
+  .nav-tab.on { background: var(--grad); color: #fff; box-shadow: 0 2px 10px rgba(255,77,121,0.3); }
+
+  .albums-view {
+    flex: 1;
+    display: none;
+    grid-template-columns: 280px 1fr 370px;
+    min-height: 0;
+  }
+  .albums-view.open { display: grid; }
+  @media (max-width: 1150px) { .albums-view { grid-template-columns: 240px 1fr 310px; } }
+  @media (max-width: 860px) { .albums-view { grid-template-columns: 1fr; overflow-y: auto; } }
+
+  .alb-sidebar {
+    background: var(--panel); border-right: 1px solid var(--border);
+    padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+  }
+  .alb-item {
+    display: grid; grid-template-columns: 46px 1fr; gap: 10px; align-items: center;
+    background: var(--card); border: 1px solid var(--border); border-radius: 11px;
+    padding: 8px; cursor: pointer; transition: all .15s;
+  }
+  .alb-item:hover { border-color: rgba(255,77,121,0.45); background: var(--card-hover); }
+  .alb-item.active { border-color: var(--accent); background: #221a24; }
+  .alb-thumb {
+    width: 46px; height: 46px; border-radius: 7px; overflow: hidden;
+    background: linear-gradient(135deg, #2a1829, #1b2838);
+    display: grid; place-items: center; font-size: 20px; flex-shrink: 0;
+    border: 1px solid rgba(255,255,255,0.08);
+  }
+  .alb-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .alb-main { padding: 20px 24px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
+  .alb-hero {
+    display: grid; grid-template-columns: 190px 1fr; gap: 20px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 18px;
+  }
+  @media (max-width: 700px) { .alb-hero { grid-template-columns: 1fr; } }
+  .alb-cover-box {
+    width: 190px; height: 190px; border-radius: 12px; overflow: hidden; position: relative;
+    background: radial-gradient(circle at 30% 25%, rgba(255,77,121,0.38), rgba(255,140,66,0.18) 45%, #161620 85%);
+    border: 1px dashed rgba(255,255,255,0.22); cursor: pointer;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; padding: 14px; transition: border-color .15s;
+  }
+  .alb-cover-box:hover { border-color: var(--accent); }
+  .alb-cover-box img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .alb-cover-overlay {
+    position: absolute; inset: 0; background: rgba(0,0,0,0.58); color: #fff;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    opacity: 0; transition: opacity .15s; font-size: 12px; font-weight: 600; gap: 4px;
+  }
+  .alb-cover-box:hover .alb-cover-overlay { opacity: 1; }
+  .alb-seq-list { display: flex; flex-direction: column; gap: 7px; }
+  .alb-row {
+    display: grid; grid-template-columns: 24px 30px 36px 1fr auto; gap: 10px; align-items: center;
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+    padding: 8px 12px; transition: border-color .12s, background .12s;
+  }
+  .alb-row.playing { border-color: var(--accent); background: #231a24; }
+  .alb-row.drag-over { border-color: var(--accent2); background: #27222c; }
+  .drag-handle { cursor: grab; color: var(--dim); font-size: 14px; text-align: center; user-select: none; }
+  .drag-handle:active { cursor: grabbing; }
+  .alb-picker {
+    background: var(--panel); border-left: 1px solid var(--border);
+    padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+  }
+  .pick-row {
+    display: grid; grid-template-columns: 32px 1fr auto; gap: 8px; align-items: center;
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px;
+  }
+  .pick-row.in-alb { opacity: 0.55; }
 </style>
 </head>
 <body>
@@ -303,18 +385,21 @@
   <div class="brand">
     <div class="brand-dot">♪</div>
     <span>Spark Music Studio</span>
-    <span class="badge" style="color:var(--text);border-color:rgba(255,77,121,0.45)">v1.5.3</span>
-    <span class="badge">ACE Music v1 Flash · 48 kHz Stereo · Local GPU</span>
+    <span class="badge" style="color:var(--text);border-color:rgba(255,77,121,0.45)">v1.6.0</span>
+    <nav class="nav-tabs" role="tablist" aria-label="Studio pages">
+      <button class="nav-tab on" id="tabStudio" onclick="setPage('studio')">🎵 Studio</button>
+      <button class="nav-tab" id="tabAlbums" onclick="setPage('albums')">💿 Albums <span id="albTabCount" style="opacity:0.8"></span></button>
+    </nav>
   </div>
   <div style="display:flex;align-items:center;gap:8px">
-    <button class="icon-btn" id="defaultsBtn" onclick="openDefaultsModal()" title="Configure persistent rendering defaults (sampler, ABC, hissyfilter, artist)">⚙ Defaults</button>
+    <button class="icon-btn" id="defaultsBtn" onclick="openDefaultsModal()" title="Configure persistent rendering defaults (sampler, ABC, hissyfilter, outro fade, artist)">⚙ Defaults</button>
     <span class="badge" id="gpuBadge" title="ACE Flash stays warm in GPU memory and auto-flushes after 30 min idle">⚪ GPU Idle (0 GB)</span>
     <button class="icon-btn" id="unloadBtn" style="display:none" onclick="unloadGPU()" title="Flush ACE Flash from GPU memory immediately">Unload GPU</button>
     <span class="badge" id="libCount">Loading library...</span>
   </div>
 </header>
 
-<div class="workspace">
+<div class="workspace" id="studioView">
   <aside class="sidebar">
     <div style="display:flex;align-items:center;justify-content:space-between">
       <span style="font-size:13px;font-weight:700;letter-spacing:-0.01em">Create</span>
@@ -544,6 +629,34 @@
     <div class="lp-body" id="lpBody">
       <div class="lp-empty">Select a song from the Library to see its lyrics here.<br>The active line highlights automatically as the track plays.</div>
     </div>
+  </aside>
+</div>
+
+<div class="albums-view" id="albumsView">
+  <aside class="alb-sidebar">
+    <div style="display:flex;align-items:center;justify-content:space-between">
+      <span style="font-size:13px;font-weight:700">Albums</span>
+      <button class="create-btn" style="width:auto;padding:6px 12px;font-size:12px" onclick="createNewAlbum()">+ New Album</button>
+    </div>
+    <div id="albumList" style="display:flex;flex-direction:column;gap:8px"></div>
+  </aside>
+
+  <section class="alb-main" id="albumEditorWrap">
+    <div class="lp-empty" style="margin-top:80px">Create an album on the left to assemble your tracks, set cover artwork, and sequence the tracklist.</div>
+  </section>
+
+  <aside class="alb-picker">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+      <span style="font-size:13px;font-weight:700">Add Tracks</span>
+      <div class="seg-group">
+        <button class="seg-btn on" id="pickStarBtn" onclick="setPickerFilter('starred')">★ Starred</button>
+        <button class="seg-btn" id="pickAllBtn" onclick="setPickerFilter('all')">All</button>
+      </div>
+    </div>
+    <select id="pickArtist" onchange="renderAlbumPicker()" style="padding:7px 10px;font-size:12px">
+      <option value="">All Artists</option>
+    </select>
+    <div id="albumPickerList" style="display:flex;flex-direction:column;gap:7px"></div>
   </aside>
 </div>
 
@@ -902,8 +1015,18 @@ audio.onloadedmetadata = () => {
   const t = tracks.find(x => x.id === currentId);
   if (t) renderLyricsPanel(t);
 };
-audio.onplay = () => { document.getElementById('pPlayBtn').textContent = '⏸'; renderTracks(); };
-audio.onpause = () => { document.getElementById('pPlayBtn').textContent = '▶'; renderTracks(); };
+audio.onplay = () => { document.getElementById('pPlayBtn').textContent = '⏸'; renderTracks(); if (typeof renderAlbumEditor === 'function') renderAlbumEditor(); };
+audio.onpause = () => { document.getElementById('pPlayBtn').textContent = '▶'; renderTracks(); if (typeof renderAlbumEditor === 'function') renderAlbumEditor(); };
+audio.onended = () => {
+  if (albumQueue && albumQueue.length) {
+    const idx = albumQueue.indexOf(currentId);
+    if (idx >= 0 && idx + 1 < albumQueue.length) {
+      selectTrack(albumQueue[idx + 1], true);
+      return;
+    }
+    albumQueue = [];
+  }
+};
 audio.ontimeupdate = () => {
   document.getElementById('pCur').textContent = fmt(audio.currentTime);
   if (audio.duration) {
@@ -1501,11 +1624,314 @@ async function pollJobs() {
   }).join('');
 }
 
+// ---- Dedicated Albums Page (v1.6.0) ----
+let activePage = localStorage.getItem('sms_page') || 'studio';
+let albums = [];
+let selectedAlbumId = localStorage.getItem('sms_album_id') || '';
+let pickerFilter = 'starred';
+let albumQueue = [];
+let dragTrackIdx = -1;
+
+function setPage(page) {
+  activePage = page === 'albums' ? 'albums' : 'studio';
+  localStorage.setItem('sms_page', activePage);
+  document.getElementById('studioView').style.display = activePage === 'studio' ? '' : 'none';
+  document.getElementById('albumsView').classList.toggle('open', activePage === 'albums');
+  document.getElementById('tabStudio').classList.toggle('on', activePage === 'studio');
+  document.getElementById('tabAlbums').classList.toggle('on', activePage === 'albums');
+  if (activePage === 'albums') { renderAlbumList(); renderAlbumEditor(); renderAlbumPicker(); }
+}
+
+function setPickerFilter(f) {
+  pickerFilter = f === 'all' ? 'all' : 'starred';
+  document.getElementById('pickStarBtn').classList.toggle('on', pickerFilter === 'starred');
+  document.getElementById('pickAllBtn').classList.toggle('on', pickerFilter === 'all');
+  renderAlbumPicker();
+}
+
+async function loadAlbums() {
+  try {
+    const r = await fetch('/api/albums');
+    if (!r.ok) return;
+    const d = await r.json();
+    albums = d.albums || [];
+    if (!albums.some(a => a.id === selectedAlbumId)) {
+      selectedAlbumId = albums[0] ? albums[0].id : '';
+    }
+    const badge = document.getElementById('albTabCount');
+    if (badge) badge.textContent = albums.length ? '(' + albums.length + ')' : '';
+    renderAlbumList();
+    renderAlbumEditor();
+    renderAlbumPicker();
+  } catch (_) {}
+}
+
+function selectAlbum(id) {
+  selectedAlbumId = id;
+  localStorage.setItem('sms_album_id', id);
+  renderAlbumList();
+  renderAlbumEditor();
+  renderAlbumPicker();
+}
+
+async function createNewAlbum() {
+  const title = prompt('New Album Title:', 'Untitled Album');
+  if (title === null) return;
+  const artist = prompt('Album Artist (optional — e.g. Liz, Cynthia, Various Artists):', '') || '';
+  const r = await fetch('/api/albums', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: title.trim() || 'Untitled Album', artist: artist.trim(), track_ids: [] })
+  });
+  const d = await r.json();
+  if (!r.ok) { alert(d.error || 'Failed to create album'); return; }
+  albums.unshift(d.album);
+  selectedAlbumId = d.album.id;
+  localStorage.setItem('sms_album_id', selectedAlbumId);
+  const badge = document.getElementById('albTabCount');
+  if (badge) badge.textContent = '(' + albums.length + ')';
+  renderAlbumList();
+  renderAlbumEditor();
+  renderAlbumPicker();
+}
+
+async function patchSelectedAlbum(patch) {
+  const alb = albums.find(a => a.id === selectedAlbumId);
+  if (!alb) return;
+  const r = await fetch('/api/albums?id=' + encodeURIComponent(alb.id), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch)
+  });
+  const d = await r.json();
+  if (!r.ok) { alert(d.error || 'Failed to update album'); return; }
+  const idx = albums.findIndex(a => a.id === alb.id);
+  if (idx >= 0 && d.album) albums[idx] = d.album;
+  renderAlbumList();
+  renderAlbumEditor();
+  renderAlbumPicker();
+}
+
+async function saveAlbumMeta() {
+  const title = (document.getElementById('albTitle')?.value || '').trim();
+  const artist = (document.getElementById('albArtist')?.value || '').trim();
+  const year = (document.getElementById('albYear')?.value || '').trim();
+  const description = (document.getElementById('albDesc')?.value || '').trim();
+  if (!title) { alert('Album title cannot be empty'); return; }
+  await patchSelectedAlbum({ title, artist, year, description });
+  const btn = document.getElementById('albSaveBtn');
+  if (btn) { const o = btn.textContent; btn.textContent = '✓ Saved'; setTimeout(() => { btn.textContent = o; }, 1200); }
+}
+
+async function deleteSelectedAlbum() {
+  const alb = albums.find(a => a.id === selectedAlbumId);
+  if (!alb) return;
+  if (!confirm('Delete album "' + alb.title + '"? (Your individual songs in the Library will NOT be deleted.)')) return;
+  const r = await fetch('/api/albums?id=' + encodeURIComponent(alb.id), { method: 'DELETE' });
+  const d = await r.json();
+  if (!r.ok) { alert(d.error || 'Delete failed'); return; }
+  albums = albums.filter(a => a.id !== alb.id);
+  selectedAlbumId = albums[0] ? albums[0].id : '';
+  const badge = document.getElementById('albTabCount');
+  if (badge) badge.textContent = albums.length ? '(' + albums.length + ')' : '';
+  renderAlbumList();
+  renderAlbumEditor();
+  renderAlbumPicker();
+}
+
+async function uploadAlbumCover(file) {
+  const alb = albums.find(a => a.id === selectedAlbumId);
+  if (!alb || !file) return;
+  const fd = new FormData();
+  fd.append('file', file);
+  const r = await fetch('/api/albums/cover?id=' + encodeURIComponent(alb.id), { method: 'POST', body: fd });
+  const d = await r.json();
+  if (!r.ok) { alert(d.error || 'Cover upload failed'); return; }
+  const idx = albums.findIndex(a => a.id === alb.id);
+  if (idx >= 0 && d.album) albums[idx] = d.album;
+  renderAlbumList();
+  renderAlbumEditor();
+}
+
+async function addTrackToAlbum(trackId) {
+  const alb = albums.find(a => a.id === selectedAlbumId);
+  if (!alb) { alert('Create or select an album first.'); return; }
+  const ids = (alb.track_ids || []).slice();
+  if (ids.includes(trackId)) return;
+  ids.push(trackId);
+  await patchSelectedAlbum({ track_ids: ids });
+}
+
+async function removeTrackFromAlbum(trackId) {
+  const alb = albums.find(a => a.id === selectedAlbumId);
+  if (!alb) return;
+  const ids = (alb.track_ids || []).filter(x => x !== trackId);
+  await patchSelectedAlbum({ track_ids: ids });
+}
+
+async function moveAlbumTrack(fromIdx, toIdx) {
+  const alb = albums.find(a => a.id === selectedAlbumId);
+  if (!alb) return;
+  const ids = (alb.track_ids || []).slice();
+  if (fromIdx < 0 || toIdx < 0 || fromIdx >= ids.length || toIdx >= ids.length || fromIdx === toIdx) return;
+  const [item] = ids.splice(fromIdx, 1);
+  ids.splice(toIdx, 0, item);
+  await patchSelectedAlbum({ track_ids: ids });
+}
+
+function playAlbumFrom(startIdx) {
+  const alb = albums.find(a => a.id === selectedAlbumId);
+  if (!alb) return;
+  const validIds = (alb.track_ids || []).filter(id => tracks.some(t => t.id === id));
+  if (!validIds.length) { alert('Add at least one track to play this album.'); return; }
+  albumQueue = validIds.slice();
+  const idx = Math.max(0, Math.min(startIdx || 0, validIds.length - 1));
+  selectTrack(validIds[idx], true);
+}
+
+function renderAlbumList() {
+  const el = document.getElementById('albumList');
+  if (!el) return;
+  if (!albums.length) {
+    el.innerHTML = '<div style="font-size:12px;color:var(--dim);padding:12px 4px">No albums yet. Click <b>+ New Album</b> to assemble one.</div>';
+    return;
+  }
+  el.innerHTML = albums.map(a => {
+    const n = (a.track_ids || []).filter(id => tracks.some(t => t.id === id)).length;
+    const thumb = a.cover_url ? `<img src="${esc(a.cover_url)}" alt="">` : '💿';
+    return `<div class="alb-item ${a.id === selectedAlbumId ? 'active' : ''}" onclick="selectAlbum('${esc(a.id)}')">
+      <div class="alb-thumb">${thumb}</div>
+      <div style="min-width:0">
+        <div style="font-weight:700;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(a.title)}</div>
+        <div style="font-size:11px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(a.artist || 'Various Artists')} · ${n} ${n === 1 ? 'track' : 'tracks'}</div>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function renderAlbumEditor() {
+  const wrap = document.getElementById('albumEditorWrap');
+  if (!wrap) return;
+  const alb = albums.find(a => a.id === selectedAlbumId);
+  if (!alb) {
+    wrap.innerHTML = '<div class="lp-empty" style="margin-top:80px">Create an album on the left to assemble your tracks, upload cover artwork, sequence track order, and export a sequenced ZIP bundle.</div>';
+    return;
+  }
+  const albTracks = (alb.track_ids || []).map(id => tracks.find(t => t.id === id)).filter(Boolean);
+  const totalSec = albTracks.reduce((s, t) => s + (t.duration_sec || 0), 0);
+  const coverInner = alb.cover_url
+    ? `<img src="${esc(alb.cover_url)}" alt="Album cover"><div class="alb-cover-overlay"><span>📷 Change Artwork</span><small>Click or drop PNG/JPG/WebP</small></div>`
+    : `<div style="font-size:38px;margin-bottom:6px">💿</div><div style="font-weight:700;font-size:13px">${esc(alb.title)}</div><div style="font-size:11px;color:var(--dim);margin-top:4px">Click or drop cover art</div><div class="alb-cover-overlay"><span>📷 Upload Cover Art</span><small>PNG / JPG / WebP</small></div>`;
+
+  const seqHtml = albTracks.length
+    ? albTracks.map((t, i) => {
+        const isPlay = t.id === currentId && !audio.paused;
+        return `<div class="alb-row ${t.id === currentId ? 'playing' : ''}" draggable="true"
+          ondragstart="dragTrackIdx=${i}; event.dataTransfer.effectAllowed='move';"
+          ondragover="event.preventDefault(); this.classList.add('drag-over');"
+          ondragleave="this.classList.remove('drag-over');"
+          ondrop="event.preventDefault(); this.classList.remove('drag-over'); moveAlbumTrack(dragTrackIdx, ${i});">
+          <span class="drag-handle" title="Drag to reorder">⋮⋮</span>
+          <span style="font-size:12px;font-weight:700;color:var(--dim);text-align:right">${String(i + 1).padStart(2, '0')}</span>
+          <button class="play-btn" style="width:32px;height:32px;font-size:12px" onclick="playAlbumFrom(${i})">${isPlay ? '⏸' : '▶'}</button>
+          <div style="min-width:0">
+            <div style="font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${t.starred ? '<span style="color:#f5c542">★</span> ' : ''}${esc(t.title)} ${t.artist ? '<span class="artist-pill" style="cursor:default">👤 ' + esc(t.artist) + '</span>' : ''}</div>
+            <div style="font-size:11px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${fmt(t.duration_sec)} · ${esc(t.style || '')}</div>
+          </div>
+          <div style="display:flex;gap:4px">
+            <button class="icon-btn" onclick="moveAlbumTrack(${i}, ${i - 1})" ${i === 0 ? 'disabled style="opacity:0.35"' : ''} title="Move up">↑</button>
+            <button class="icon-btn" onclick="moveAlbumTrack(${i}, ${i + 1})" ${i === albTracks.length - 1 ? 'disabled style="opacity:0.35"' : ''} title="Move down">↓</button>
+            <button class="icon-btn" onclick="removeTrackFromAlbum('${esc(t.id)}')" title="Remove from album">✕</button>
+          </div>
+        </div>`;
+      }).join('')
+    : '<div style="padding:26px;text-align:center;color:var(--dim);background:var(--panel);border:1px dashed var(--border);border-radius:12px">No tracks in this album yet — click <b>+ Add</b> on any track in the right panel!</div>';
+
+  wrap.innerHTML = `
+    <div class="alb-hero">
+      <div class="alb-cover-box" onclick="document.getElementById('albCoverInput').click()"
+        ondragover="event.preventDefault(); this.style.borderColor='var(--accent)';"
+        ondragleave="this.style.borderColor='';"
+        ondrop="event.preventDefault(); this.style.borderColor=''; if(event.dataTransfer.files[0]) uploadAlbumCover(event.dataTransfer.files[0]);">
+        ${coverInner}
+        <input type="file" id="albCoverInput" accept="image/png,image/jpeg,image/webp" style="display:none" onchange="if(this.files[0]) uploadAlbumCover(this.files[0])">
+      </div>
+      <div style="display:flex;flex-direction:column;gap:10px;min-width:0">
+        <div class="row" style="grid-template-columns:1fr 90px">
+          <div>
+            <label>Album Title</label>
+            <input type="text" id="albTitle" value="${esc(alb.title)}" placeholder="Album Title">
+          </div>
+          <div>
+            <label>Year</label>
+            <input type="text" id="albYear" value="${esc(alb.Year || alb.year || '')}" placeholder="2027">
+          </div>
+        </div>
+        <div>
+          <label>Artist / Ensemble</label>
+          <input type="text" id="albArtist" list="artistList" value="${esc(alb.artist || '')}" placeholder="e.g. Liz, Cynthia, The Quad">
+        </div>
+        <div>
+          <label>Liner Notes / Description</label>
+          <textarea id="albDesc" rows="2" placeholder="Optional album notes, theme, credits...">${esc(alb.description || '')}</textarea>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+          <button class="create-btn" style="width:auto;padding:8px 16px;font-size:13px" onclick="playAlbumFrom(0)">▶ Play Album</button>
+          <button class="icon-btn" id="albSaveBtn" style="padding:7px 12px;font-size:12px" onclick="saveAlbumMeta()">Save Details</button>
+          <a class="icon-btn" style="padding:7px 12px;font-size:12px" href="/api/albums/export?id=${encodeURIComponent(alb.id)}" download>⬇ Export Album ZIP</a>
+          <button class="icon-btn" style="padding:7px 10px;font-size:12px;margin-left:auto" onclick="deleteSelectedAlbum()" title="Delete album container (keeps songs)">🗑 Delete Album</button>
+        </div>
+      </div>
+    </div>
+    <div style="display:flex;align-items:center;justify-content:space-between">
+      <h3 style="font-size:15px">Track Sequence <span class="badge">${albTracks.length} ${albTracks.length === 1 ? 'track' : 'tracks'} · ${fmt(totalSec)}</span></h3>
+      <span style="font-size:11px;color:var(--dim)">Drag ⋮⋮ or use ↑ / ↓ to reorder</span>
+    </div>
+    <div class="alb-seq-list">${seqHtml}</div>
+  `;
+}
+
+function renderAlbumPicker() {
+  const el = document.getElementById('albumPickerList');
+  if (!el) return;
+  const sel = document.getElementById('pickArtist');
+  if (sel) {
+    const curVal = sel.value;
+    const artists = Array.from(new Set(tracks.map(t => (t.artist || '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b));
+    sel.innerHTML = '<option value="">All Artists</option>' + artists.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join('');
+    sel.value = artists.includes(curVal) ? curVal : '';
+  }
+  const artistFilter = sel ? sel.value : '';
+  const alb = albums.find(a => a.id === selectedAlbumId);
+  const inSet = new Set(alb ? (alb.track_ids || []) : []);
+  let pool = tracks.slice();
+  if (pickerFilter === 'starred') pool = pool.filter(t => t.starred);
+  if (artistFilter) pool = pool.filter(t => (t.artist || '').trim() === artistFilter);
+  if (!pool.length) {
+    el.innerHTML = `<div style="font-size:12px;color:var(--dim);padding:14px 4px">${pickerFilter === 'starred' ? 'No starred tracks match. Switch to <b>All</b> or star keepers in Studio.' : 'No tracks match.'}</div>`;
+    return;
+  }
+  el.innerHTML = pool.map(t => {
+    const added = inSet.has(t.id);
+    return `<div class="pick-row ${added ? 'in-alb' : ''}">
+      <button class="play-btn" style="width:28px;height:28px;font-size:11px" onclick="albumQueue=[]; selectTrack('${esc(t.id)}', true)">▶</button>
+      <div style="min-width:0">
+        <div style="font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${t.starred ? '<span style="color:#f5c542">★</span> ' : ''}${esc(t.title)}</div>
+        <div style="font-size:11px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(t.artist || 'Unassigned')} · ${fmt(t.duration_sec)}</div>
+      </div>
+      ${added
+        ? `<button class="icon-btn" onclick="removeTrackFromAlbum('${esc(t.id)}')" title="Remove from album">✓ Added</button>`
+        : `<button class="icon-btn" style="color:#fff;border-color:rgba(255,77,121,0.5)" onclick="addTrackToAlbum('${esc(t.id)}')">+ Add</button>`}
+    </div>`;
+  }).join('');
+}
+
 async function loadTracks() {
   const r = await fetch('/api/tracks');
   const d = await r.json();
   tracks = d.tracks || [];
   renderTracks();
+  if (activePage === 'albums') { renderAlbumList(); renderAlbumEditor(); renderAlbumPicker(); }
 }
 
 async function loadHealth() {
@@ -1521,7 +1947,7 @@ async function loadHealth() {
   } catch (_) {}
 }
 
-async function loadAll() { await Promise.all([loadHealth(), loadDefaults(), loadTracks(), pollJobs()]); }
+async function loadAll() { await Promise.all([loadHealth(), loadDefaults(), loadTracks(), loadAlbums(), pollJobs()]); setPage(activePage); }
 loadAll();
 setInterval(pollJobs, 1200);
 // Auto-upgrade lyric panel when background WhisperX sync.json finishes for the currently selected track

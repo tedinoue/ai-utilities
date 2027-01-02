@@ -27,7 +27,7 @@ import (
 //go:embed index.html
 var indexHTML string
 
-const studioVersion = "1.5.6"
+const studioVersion = "1.6.0"
 
 type RenderDefaults struct {
 	Sampler       string  `json:"sampler"`
@@ -1231,7 +1231,14 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_, _ = w.Write(b)
 }
 
+func (s *Studio) musicDir() string {
+	return s.cfg.MusicDir
+}
+
 func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.handleAlbumRoutes(w, r) {
+		return
+	}
 	p := r.URL.Path
 	switch {
 	case p == "/" && r.Method == http.MethodGet:
