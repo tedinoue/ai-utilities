@@ -27,7 +27,17 @@ import (
 //go:embed index.html
 var indexHTML string
 
-const studioVersion = "1.5.2"
+const studioVersion = "1.5.3"
+
+type RenderDefaults struct {
+	Sampler       string  `json:"sampler"`
+	ABC           bool    `json:"abc"`
+	Hissyfilter   float64 `json:"hissyfilter"`
+	Language      string  `json:"language,omitempty"`
+	TimeSignature string  `json:"timesignature,omitempty"`
+	Duration      float64 `json:"duration,omitempty"`
+	Artist        string  `json:"artist,omitempty"`
+}
 
 type SyncLine struct {
 	Idx   int     `json:"idx"`
@@ -39,6 +49,7 @@ type SyncLine struct {
 type TrackMeta struct {
 	ID          string     `json:"id"`
 	Title       string     `json:"title"`
+	Artist      string     `json:"artist,omitempty"`
 	Style       string     `json:"style"`
 	Lyrics      string     `json:"lyrics"`
 	Engine      string     `json:"engine"`
@@ -56,6 +67,7 @@ type TrackMeta struct {
 type Job struct {
 	ID                string   `json:"id"`
 	Title             string   `json:"title"`
+	Artist            string   `json:"artist,omitempty"`
 	Engine            string   `json:"engine"` // ace | groova
 	Style             string   `json:"style"`
 	Lyrics            string   `json:"lyrics"`
@@ -787,6 +799,7 @@ afterExec:
 	meta := TrackMeta{
 		ID:          folder,
 		Title:       job.Title,
+		Artist:      job.Artist,
 		Style:       job.Style,
 		Lyrics:      job.Lyrics,
 		Engine:      "ACE Music v1 Flash",
@@ -928,6 +941,7 @@ func (s *Studio) runGroovaJob(job *Job) {
 	meta := TrackMeta{
 		ID:          folder,
 		Title:       job.Title,
+		Artist:      job.Artist,
 		Style:       job.Style,
 		Lyrics:      job.Lyrics,
 		Engine:      "GroovaMusic FP8 CUDA",
@@ -1009,6 +1023,9 @@ func (s *Studio) listTracks() []TrackMeta {
 		}
 		if tm.Title == "" {
 			tm.Title = prettyTitle(id)
+		}
+		if strings.TrimSpace(tm.Artist) == "" {
+			tm.Artist = inferArtist(tm.Title)
 		}
 		if tm.Engine == "" {
 			tm.Engine = "ACE Music v1 Flash"
@@ -1104,6 +1121,71 @@ func prettyTitle(id string) string {
 	return strings.Join(parts, " ")
 }
 
+func inferArtist(title string) string {
+	for _, sep := range []string{" — ", " – ", " - "} {
+		if idx := strings.Index(title, sep); idx > 0 {
+			cand := strings.TrimSpace(title[:idx])
+			if cand != "" && utf8.RuneCountInString(cand) <= 28 && len(strings.Fields(cand)) <= 3 {
+				return cand
+			}
+		}
+	}
+	return ""
+}
+
+func (s *Studio) defaultsPath() string {
+	return filepath.Join(s.cfg.MusicDir, "_defaults.json")
+}
+
+func (s *Studio) loadDefaults() RenderDefaults {
+	def := RenderDefaults{
+		Sampler: "euler",
+		ABC:     true,
+	}
+	b, err := os.ReadFile(s.defaultsPath())
+	if err != nil {
+		return def
+	}
+	_ = json.Unmarshal(b, &def)
+	if def.Sampler != "euler" && def.Sampler != "ab3" && def.Sampler != "midpoint" {
+		def.Sampler = "euler"
+	}
+	if def.Hissyfilter < 0 || def.Hissyfilter > 1 {
+		def.Hissyfilter = 0
+	}
+	if def.Duration < 0 || def.Duration > 600 {
+		def.Duration = 0
+	}
+	return def
+}
+
+func (s *Studio) saveDefaults(d RenderDefaults) error {
+	if d.Sampler == "" {
+		d.Sampler = "euler"
+	}
+	if d.Sampler != "euler" && d.Sampler != "ab3" && d.Sampler != "midpoint" {
+		return fmt.Errorf("sampler must be euler, ab3, or midpoint")
+	}
+	if d.Hissyfilter < 0 || d.Hissyfilter > 1 {
+		return fmt.Errorf("hissyfilter must be between 0 and 1")
+	}
+	if d.Duration < 0 || d.Duration > 600 {
+		return fmt.Errorf("duration must be between 0 and 600")
+	}
+	d.Language = strings.TrimSpace(d.Language)
+	d.TimeSignature = strings.TrimSpace(d.TimeSignature)
+	d.Artist = strings.TrimSpace(d.Artist)
+	b, err := json.MarshalIndent(d, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := s.defaultsPath() + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.defaultsPath())
+}
+
 func fileExists(p string) bool {
 	if p == "" {
 		return false
@@ -1168,8 +1250,74 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"whisperx_ok":      wxOK,
 			"video_ok":         videoOK,
 		})
+	case p == "/api/defaults" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, s.loadDefaults())
+	case p == "/api/defaults" && r.Method == http.MethodPost:
+		var d RenderDefaults
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&d); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		if err := s.saveDefaults(d); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "defaults": s.loadDefaults()})
 	case p == "/api/tracks" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, map[string]any{"tracks": s.listTracks()})
+	case p == "/api/tracks" && r.Method == http.MethodPatch:
+		id := strings.TrimSpace(r.URL.Query().Get("id"))
+		if id == "" || strings.Contains(id, "..") || strings.ContainsAny(id, "/\\") {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid track id"})
+			return
+		}
+		baseAbs, err1 := filepath.Abs(s.cfg.MusicDir)
+		targetAbs, err2 := filepath.Abs(filepath.Join(s.cfg.MusicDir, id))
+		if err1 != nil || err2 != nil || !strings.HasPrefix(targetAbs, baseAbs+string(os.PathSeparator)) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid track path"})
+			return
+		}
+		st, err := os.Stat(targetAbs)
+		if err != nil || !st.IsDir() {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "track not found"})
+			return
+		}
+		var req struct {
+			Artist *string `json:"artist"`
+			Title  *string `json:"title"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		metaPath := filepath.Join(targetAbs, "meta.json")
+		var tm TrackMeta
+		if mb, err := os.ReadFile(metaPath); err == nil {
+			_ = json.Unmarshal(mb, &tm)
+		}
+		if tm.ID == "" {
+			tm.ID = id
+		}
+		if tm.Title == "" {
+			tm.Title = prettyTitle(id)
+		}
+		if req.Title != nil && strings.TrimSpace(*req.Title) != "" {
+			tm.Title = strings.TrimSpace(*req.Title)
+		}
+		if req.Artist != nil {
+			tm.Artist = strings.TrimSpace(*req.Artist)
+		}
+		mb, err := json.MarshalIndent(tm, "", "  ")
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		tmp := metaPath + ".tmp"
+		if err := os.WriteFile(tmp, mb, 0o644); err != nil || os.Rename(tmp, metaPath) != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to write meta.json"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "track": tm})
 	case p == "/api/tracks" && r.Method == http.MethodDelete:
 		id := strings.TrimSpace(r.URL.Query().Get("id"))
 		if id == "" || strings.Contains(id, "..") || strings.ContainsAny(id, "/\\") {
@@ -1270,6 +1418,7 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/api/generate" && r.Method == http.MethodPost:
 		var req struct {
 			Title             string  `json:"title"`
+			Artist            string  `json:"artist"`
 			Engine            string  `json:"engine"`
 			Style             string  `json:"style"`
 			Lyrics            string  `json:"lyrics"`
@@ -1381,11 +1530,19 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(req.Title) == "" {
 			req.Title = "Untitled Track"
 		}
+		req.Artist = strings.TrimSpace(req.Artist)
+		if req.Artist == "" {
+			req.Artist = inferArtist(req.Title)
+		}
+		if strings.TrimSpace(req.Sampler) == "" {
+			req.Sampler = s.loadDefaults().Sampler
+		}
 		var rb [4]byte
 		_, _ = rand.Read(rb[:])
 		job := &Job{
 			ID:                hex.EncodeToString(rb[:]),
 			Title:             strings.TrimSpace(req.Title),
+			Artist:            req.Artist,
 			Engine:            req.Engine,
 			Style:             req.Style,
 			Lyrics:            req.Lyrics,

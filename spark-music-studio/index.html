@@ -162,6 +162,45 @@
     border-radius: 7px; padding: 3px 8px; font-size: 11px; cursor: pointer; text-decoration: none;
   }
   .icon-btn:hover { color: var(--text); border-color: var(--dim); }
+  .seg-group {
+    display: inline-flex; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 8px; padding: 2px; gap: 2px;
+  }
+  .seg-btn {
+    background: transparent; border: none; color: var(--dim);
+    border-radius: 6px; padding: 3px 10px; font-size: 11px; font-weight: 600; cursor: pointer;
+    transition: all .15s;
+  }
+  .seg-btn.on { background: var(--card-hover); color: var(--text); }
+  .artist-group { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+  .artist-hdr {
+    display: flex; align-items: center; justify-content: space-between;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 8px 12px; cursor: pointer; user-select: none;
+  }
+  .artist-hdr:hover { border-color: rgba(255,77,121,0.45); }
+  .artist-hdr-left { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 13px; }
+  .artist-pill {
+    font-size: 11px; padding: 1px 7px; border-radius: 999px;
+    background: rgba(255,140,66,0.13); border: 1px solid rgba(255,140,66,0.35);
+    color: #ffc396; font-weight: 600; cursor: pointer;
+  }
+  .artist-pill.empty {
+    background: transparent; border-style: dashed; border-color: var(--border); color: var(--dim); font-weight: 500;
+  }
+  .artist-pill:hover { border-color: var(--accent2); color: #fff; }
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.68); z-index: 9000;
+    display: none; align-items: center; justify-content: center; padding: 16px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    width: 100%; max-width: 440px; padding: 18px 20px;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.65); display: flex; flex-direction: column; gap: 12px;
+  }
+  .modal-hdr { display: flex; align-items: center; justify-content: space-between; }
+  .modal-hdr h3 { font-size: 16px; font-weight: 700; }
 
   /* Right Lyrics & Now Playing Panel */
   .lyrics-pane {
@@ -254,10 +293,11 @@
   <div class="brand">
     <div class="brand-dot">♪</div>
     <span>Spark Music Studio</span>
-    <span class="badge" style="color:var(--text);border-color:rgba(255,77,121,0.45)">v1.5.2</span>
+    <span class="badge" style="color:var(--text);border-color:rgba(255,77,121,0.45)">v1.5.3</span>
     <span class="badge">ACE Music v1 Flash · 48 kHz Stereo · Local GPU</span>
   </div>
   <div style="display:flex;align-items:center;gap:8px">
+    <button class="icon-btn" id="defaultsBtn" onclick="openDefaultsModal()" title="Configure persistent rendering defaults (sampler, ABC, hissyfilter, artist)">⚙ Defaults</button>
     <span class="badge" id="gpuBadge" title="ACE Flash stays warm in GPU memory and auto-flushes after 30 min idle">⚪ GPU Idle (0 GB)</span>
     <button class="icon-btn" id="unloadBtn" style="display:none" onclick="unloadGPU()" title="Flush ACE Flash from GPU memory immediately">Unload GPU</button>
     <span class="badge" id="libCount">Loading library...</span>
@@ -277,9 +317,16 @@
         <option value="groova">GroovaMusic FP8 CUDA (6–8 GB VRAM · research)</option>
       </select>
     </div>
-    <div>
-      <label>Song Title</label>
-      <input type="text" id="title" placeholder="e.g. Midnight Signal">
+    <div class="row" style="gap:8px">
+      <div>
+        <label>Song Title</label>
+        <input type="text" id="title" placeholder="e.g. Midnight Signal">
+      </div>
+      <div>
+        <label>Artist <span class="help-q" tabindex="0" data-tip="Optional artist name used for Group by Artist (and future Albums). Auto-inferred from 'Artist — Title' if left blank.">?</span></label>
+        <input type="text" id="artist" list="artistList" placeholder="e.g. Artist Name">
+        <datalist id="artistList"></datalist>
+      </div>
     </div>
     <div>
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px">
@@ -447,6 +494,7 @@
             <input type="range" id="hissyfilter" min="0" max="1" step="0.1" value="0" oninput="document.getElementById('hissyVal').textContent=this.value==='0'?'Off':this.value" style="margin-top:6px">
           </div>
         </div>
+        <button class="icon-btn" style="width:100%;padding:6px 8px;margin-top:2px" onclick="saveCurrentAsDefaults()" title="Save the current Sampler, ABC, Hissyfilter, Language, Time Sig, Duration, and Artist as your default for new songs">★ Save current rendering settings as default</button>
       </div>
     </details>
     <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--dim);padding:0 2px">
@@ -460,7 +508,13 @@
     <div id="jobsWrap"></div>
     <div class="section-hdr">
       <h2>Library</h2>
-      <button class="icon-btn" onclick="loadAll()">Refresh</button>
+      <div style="display:flex;align-items:center;gap:8px">
+        <div class="seg-group" role="group" aria-label="Library grouping">
+          <button class="seg-btn" id="viewAllBtn" onclick="setGroupMode('all')">All</button>
+          <button class="seg-btn" id="viewArtistBtn" onclick="setGroupMode('artist')">By Artist</button>
+        </div>
+        <button class="icon-btn" onclick="loadAll()">Refresh</button>
+      </div>
     </div>
     <div class="track-list" id="trackList"></div>
   </main>
@@ -506,6 +560,75 @@
 
 <audio id="audio"></audio>
 <div id="floatingTip"></div>
+<div class="modal-backdrop" id="defaultsModal" onclick="if(event.target===this)closeDefaultsModal()">
+  <div class="modal-card">
+    <div class="modal-hdr">
+      <h3>⚙ Rendering Defaults</h3>
+      <button class="icon-btn" onclick="closeDefaultsModal()">×</button>
+    </div>
+    <p style="font-size:12px;color:var(--dim)">Saved on the server so every session and new song starts with your preferred settings.</p>
+    <div>
+      <label>Default DiT Sampler</label>
+      <select id="defSampler">
+        <option value="midpoint">Midpoint (16 steps / 32 evals — highest high-frequency detail)</option>
+        <option value="euler">Euler (32 steps — balanced baseline)</option>
+        <option value="ab3">AB3 (15 steps — ~2× faster audio rendering)</option>
+      </select>
+    </div>
+    <div class="toggle-row">
+      <div>
+        <span>ABC Musical Score Planning</span>
+        <small>Compose melody &amp; chords before audio</small>
+      </div>
+      <input type="checkbox" id="defAbc" checked style="width:18px;height:18px;accent-color:var(--accent)">
+    </div>
+    <div class="row">
+      <div>
+        <label>Hissyfilter (<span id="defHissyVal">Off</span>)</label>
+        <input type="range" id="defHissy" min="0" max="1" step="0.1" value="0" oninput="document.getElementById('defHissyVal').textContent=this.value==='0'?'Off':this.value" style="margin-top:6px">
+      </div>
+      <div>
+        <label>Default Duration (sec)</label>
+        <input type="number" id="defDuration" placeholder="Auto" min="0" max="600">
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label>Vocal Language</label>
+        <select id="defLanguage">
+          <option value="">Auto</option>
+          <option value="en">English (en)</option>
+          <option value="es">Spanish (es)</option>
+          <option value="fr">French (fr)</option>
+          <option value="de">German (de)</option>
+          <option value="it">Italian (it)</option>
+          <option value="ja">Japanese (ja)</option>
+          <option value="ko">Korean (ko)</option>
+          <option value="zh">Chinese (zh)</option>
+        </select>
+      </div>
+      <div>
+        <label>Time Signature</label>
+        <select id="defTimeSig">
+          <option value="">Auto</option>
+          <option value="4/4">4/4</option>
+          <option value="3/4">3/4 (Waltz)</option>
+          <option value="6/8">6/8</option>
+          <option value="2/4">2/4</option>
+          <option value="5/4">5/4</option>
+        </select>
+      </div>
+    </div>
+    <div>
+      <label>Default Artist (optional)</label>
+      <input type="text" id="defArtist" list="artistList" placeholder="Leave blank for none">
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
+      <button class="icon-btn" style="padding:7px 14px;font-size:12px" onclick="closeDefaultsModal()">Cancel</button>
+      <button class="create-btn" style="width:auto;padding:8px 18px;font-size:13px" onclick="saveDefaultsFromModal()">Save Defaults</button>
+    </div>
+  </div>
+</div>
 <script>
 // Instant floating tooltip handler (never clipped by sidebar scroll container)
 (function initTooltips() {
@@ -862,26 +985,116 @@ function extendTrack(id, ev) {
   const t = tracks.find(x => x.id === id);
   if (!t) return;
   document.getElementById('title').value = t.title + ' (Extended)';
+  document.getElementById('artist').value = t.artist || '';
   document.getElementById('style').value = t.style || '';
   document.getElementById('lyrics').value = t.lyrics || '';
   attachClip(t.id, t.title, t.duration_sec, 'extend');
   document.getElementById('style').focus();
 }
 
+let savedDefaults = { sampler: 'euler', abc: true, hissyfilter: 0, language: '', timesignature: '', duration: 0, artist: '' };
+let groupMode = localStorage.getItem('sms_group_mode') || 'all';
+const collapsedArtists = new Set();
+
+function applyDefaultsToForm(d) {
+  const def = d || savedDefaults;
+  document.getElementById('sampler').value = def.sampler || 'euler';
+  document.getElementById('abc').checked = (def.abc !== false);
+  const hf = Number(def.hissyfilter || 0);
+  document.getElementById('hissyfilter').value = String(hf);
+  document.getElementById('hissyVal').textContent = hf === 0 ? 'Off' : String(hf);
+  document.getElementById('language').value = def.language || '';
+  document.getElementById('timesignature').value = def.timesignature || '';
+  document.getElementById('duration').value = def.duration > 0 ? String(def.duration) : '';
+  if (!document.getElementById('artist').value.trim() && def.artist) {
+    document.getElementById('artist').value = def.artist;
+  }
+  const btn = document.getElementById('defaultsBtn');
+  if (btn) btn.textContent = '⚙ Defaults · ' + (def.sampler || 'euler');
+}
+
+async function loadDefaults() {
+  try {
+    const r = await fetch('/api/defaults');
+    if (r.ok) {
+      savedDefaults = await r.json();
+      applyDefaultsToForm(savedDefaults);
+    }
+  } catch (_) {}
+}
+
+function openDefaultsModal() {
+  document.getElementById('defSampler').value = savedDefaults.sampler || 'euler';
+  document.getElementById('defAbc').checked = (savedDefaults.abc !== false);
+  const hf = Number(savedDefaults.hissyfilter || 0);
+  document.getElementById('defHissy').value = String(hf);
+  document.getElementById('defHissyVal').textContent = hf === 0 ? 'Off' : String(hf);
+  document.getElementById('defDuration').value = savedDefaults.duration > 0 ? String(savedDefaults.duration) : '';
+  document.getElementById('defLanguage').value = savedDefaults.language || '';
+  document.getElementById('defTimeSig').value = savedDefaults.timesignature || '';
+  document.getElementById('defArtist').value = savedDefaults.artist || '';
+  document.getElementById('defaultsModal').classList.add('open');
+}
+
+function closeDefaultsModal() {
+  document.getElementById('defaultsModal').classList.remove('open');
+}
+
+async function persistDefaults(payload) {
+  const r = await fetch('/api/defaults', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  const d = await r.json();
+  if (!r.ok) { alert(d.error || 'Failed to save defaults'); return false; }
+  savedDefaults = d.defaults || payload;
+  applyDefaultsToForm(savedDefaults);
+  return true;
+}
+
+async function saveDefaultsFromModal() {
+  const payload = {
+    sampler: document.getElementById('defSampler').value,
+    abc: document.getElementById('defAbc').checked,
+    hissyfilter: parseFloat(document.getElementById('defHissy').value) || 0,
+    duration: parseFloat(document.getElementById('defDuration').value) || 0,
+    language: document.getElementById('defLanguage').value,
+    timesignature: document.getElementById('defTimeSig').value,
+    artist: document.getElementById('defArtist').value.trim()
+  };
+  if (await persistDefaults(payload)) closeDefaultsModal();
+}
+
+async function saveCurrentAsDefaults() {
+  const payload = {
+    sampler: document.getElementById('sampler').value,
+    abc: document.getElementById('abc').checked,
+    hissyfilter: parseFloat(document.getElementById('hissyfilter').value) || 0,
+    duration: parseFloat(document.getElementById('duration').value) || 0,
+    language: document.getElementById('language').value,
+    timesignature: document.getElementById('timesignature').value,
+    artist: document.getElementById('artist').value.trim()
+  };
+  if (await persistDefaults(payload)) {
+    const btn = document.getElementById('defaultsBtn');
+    if (btn) {
+      const orig = btn.textContent;
+      btn.textContent = '✓ Defaults Saved';
+      setTimeout(() => { btn.textContent = orig; }, 1600);
+    }
+  }
+}
+
 function resetCreateForm() {
   document.getElementById('title').value = '';
+  document.getElementById('artist').value = savedDefaults.artist || '';
   document.getElementById('style').value = '';
   document.getElementById('lyrics').value = '';
   document.getElementById('seed').value = '';
-  document.getElementById('duration').value = '';
   document.getElementById('bpm').value = '';
   document.getElementById('keyscale').value = '';
-  document.getElementById('timesignature').value = '';
-  document.getElementById('language').value = '';
-  document.getElementById('sampler').value = 'euler';
-  document.getElementById('hissyfilter').value = '0';
-  document.getElementById('hissyVal').textContent = 'Off';
-  document.getElementById('abc').checked = true;
+  applyDefaultsToForm(savedDefaults);
   clearScoreLock();
   clearStyleRef();
   clearClip();
@@ -894,6 +1107,7 @@ function reuseTrack(id, ev) {
   const t = tracks.find(x => x.id === id);
   if (!t) return;
   document.getElementById('title').value = t.title + ' (Remix)';
+  document.getElementById('artist').value = t.artist || '';
   document.getElementById('style').value = t.style || '';
   document.getElementById('lyrics').value = t.lyrics || '';
   if (t.has_score) {
@@ -904,6 +1118,7 @@ function reuseTrack(id, ev) {
   } else {
     clearScoreLock();
   }
+  syncStyleChips();
 }
 
 async function exportVideo(id, btn, ev) {
@@ -975,29 +1190,111 @@ async function deleteTrack(id, ev) {
   }
 }
 
+function setGroupMode(mode) {
+  groupMode = mode === 'artist' ? 'artist' : 'all';
+  localStorage.setItem('sms_group_mode', groupMode);
+  renderTracks();
+}
+
+function toggleArtistGroup(name) {
+  if (collapsedArtists.has(name)) collapsedArtists.delete(name);
+  else collapsedArtists.add(name);
+  renderTracks();
+}
+
+async function editTrackArtist(id, ev) {
+  if (ev) ev.stopPropagation();
+  const t = tracks.find(x => x.id === id);
+  if (!t) return;
+  const val = prompt('Set Artist for "' + t.title + '" (leave blank to clear):', t.artist || '');
+  if (val === null) return;
+  try {
+    const r = await fetch('/api/tracks?id=' + encodeURIComponent(id), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ artist: val.trim() })
+    });
+    const d = await r.json();
+    if (!r.ok) { alert(d.error || 'Failed to update artist'); return; }
+    t.artist = (d.track && d.track.artist) || val.trim();
+    renderTracks();
+  } catch (e) {
+    alert('Update error: ' + e);
+  }
+}
+
+function renderTrackCard(t) {
+  const active = t.id === currentId;
+  const playing = active && !audio.paused;
+  const artPill = t.artist
+    ? `<span class="artist-pill" onclick="editTrackArtist('${esc(t.id)}', event)" title="Click to change artist">👤 ${esc(t.artist)}</span>`
+    : `<span class="artist-pill empty" onclick="editTrackArtist('${esc(t.id)}', event)" title="Click to assign an artist">+ Artist</span>`;
+  return `<div class="track ${active ? 'active' : ''}" onclick="selectTrack('${esc(t.id)}', true)">
+    <button class="play-btn" onclick="event.stopPropagation(); selectTrack('${esc(t.id)}', true)">${playing ? '⏸' : '▶'}</button>
+    <div>
+      <div class="track-title">${esc(t.title)} ${artPill} <span class="badge">${esc(t.engine)}</span>${t.has_score ? ' <span class="badge" title="Saved ABC score available for melody-preserving remix">🎼 ABC</span>' : ''}</div>
+      <div class="track-style">${esc(t.style || 'Local render')}</div>
+    </div>
+    <div class="track-meta">
+      <div>${fmt(t.duration_sec)} · ${t.size_mb.toFixed(1)} MB</div>
+      <div class="track-actions">
+        <button class="icon-btn" onclick="reuseTrack('${esc(t.id)}', event)">Remix</button>
+        <button class="icon-btn" onclick="useStyleRef('${esc(t.id)}', event)" title="Use 20s of this track as a style/production reference">Style Ref</button>
+        <button class="icon-btn" onclick="extendTrack('${esc(t.id)}', event)" title="Extend or re-render from this audio">Extend</button>
+        <button class="icon-btn" onclick="exportVideo('${esc(t.id)}', this, event)">${t.video_url ? 'MP4 ↓' : 'Video 🎬'}</button>
+        <a class="icon-btn" href="${esc(t.audio_url)}" download="${esc(t.id)}.wav" onclick="event.stopPropagation()">WAV ↓</a>
+        <button class="icon-btn" onclick="deleteTrack('${esc(t.id)}', event)" title="Delete song from library" aria-label="Delete song">🗑</button>
+      </div>
+    </div>
+  </div>`;
+}
+
 function renderTracks() {
   document.getElementById('libCount').textContent = tracks.length + ' tracks';
+  const allBtn = document.getElementById('viewAllBtn');
+  const artBtn = document.getElementById('viewArtistBtn');
+  if (allBtn) allBtn.classList.toggle('on', groupMode !== 'artist');
+  if (artBtn) artBtn.classList.toggle('on', groupMode === 'artist');
+
+  const artistSet = new Set();
+  tracks.forEach(t => { if (t.artist && t.artist.trim()) artistSet.add(t.artist.trim()); });
+  const dl = document.getElementById('artistList');
+  if (dl) {
+    dl.innerHTML = Array.from(artistSet).sort((a, b) => a.localeCompare(b))
+      .map(a => `<option value="${esc(a)}"></option>`).join('');
+  }
+
   const list = document.getElementById('trackList');
-  list.innerHTML = tracks.map(t => {
-    const active = t.id === currentId;
-    const playing = active && !audio.paused;
-    return `<div class="track ${active ? 'active' : ''}" onclick="selectTrack('${esc(t.id)}', true)">
-      <button class="play-btn" onclick="event.stopPropagation(); selectTrack('${esc(t.id)}', true)">${playing ? '⏸' : '▶'}</button>
-      <div>
-        <div class="track-title">${esc(t.title)} <span class="badge">${esc(t.engine)}</span>${t.has_score ? ' <span class="badge" title="Saved ABC score available for melody-preserving remix">🎼 ABC</span>' : ''}</div>
-        <div class="track-style">${esc(t.style || 'Local Spark render')}</div>
-      </div>
-      <div class="track-meta">
-        <div>${fmt(t.duration_sec)} · ${t.size_mb.toFixed(1)} MB</div>
-        <div class="track-actions">
-          <button class="icon-btn" onclick="reuseTrack('${esc(t.id)}', event)">Remix</button>
-          <button class="icon-btn" onclick="useStyleRef('${esc(t.id)}', event)" title="Use 20s of this track as a style/production reference">Style Ref</button>
-          <button class="icon-btn" onclick="extendTrack('${esc(t.id)}', event)" title="Extend or re-render from this audio">Extend</button>
-          <button class="icon-btn" onclick="exportVideo('${esc(t.id)}', this, event)">${t.video_url ? 'MP4 ↓' : 'Video 🎬'}</button>
-          <a class="icon-btn" href="${esc(t.audio_url)}" download="${esc(t.id)}.wav" onclick="event.stopPropagation()">WAV ↓</a>
-          <button class="icon-btn" onclick="deleteTrack('${esc(t.id)}', event)" title="Delete song from library" aria-label="Delete song">🗑</button>
+  if (groupMode !== 'artist') {
+    list.innerHTML = tracks.map(renderTrackCard).join('');
+    return;
+  }
+
+  const groups = new Map();
+  for (const t of tracks) {
+    const k = (t.artist && t.artist.trim()) ? t.artist.trim() : 'Unassigned';
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(t);
+  }
+  const keys = Array.from(groups.keys()).sort((a, b) => {
+    if (a === 'Unassigned') return 1;
+    if (b === 'Unassigned') return -1;
+    return a.localeCompare(b);
+  });
+  list.innerHTML = keys.map(k => {
+    const items = groups.get(k);
+    const collapsed = collapsedArtists.has(k);
+    const firstId = items[0] ? items[0].id : '';
+    return `<div class="artist-group">
+      <div class="artist-hdr" onclick="toggleArtistGroup('${esc(k)}')">
+        <div class="artist-hdr-left">
+          <span>${collapsed ? '▸' : '▾'}</span>
+          <span>${k === 'Unassigned' ? 'Unassigned' : '👤 ' + esc(k)}</span>
+          <span class="badge">${items.length} ${items.length === 1 ? 'track' : 'tracks'}</span>
         </div>
+        <button class="icon-btn" onclick="event.stopPropagation(); selectTrack('${esc(firstId)}', true)" title="Play newest track by ${esc(k)}">▶ Play</button>
       </div>
+      ${collapsed ? '' : items.map(renderTrackCard).join('')}
     </div>`;
   }).join('');
 }
@@ -1052,6 +1349,7 @@ async function createSong() {
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
         title: document.getElementById('title').value.trim() || 'Untitled Track',
+        artist: document.getElementById('artist').value.trim(),
         engine: eng,
         style,
         lyrics: document.getElementById('lyrics').value,
@@ -1157,7 +1455,7 @@ async function loadHealth() {
   } catch (_) {}
 }
 
-async function loadAll() { await Promise.all([loadHealth(), loadTracks(), pollJobs()]); }
+async function loadAll() { await Promise.all([loadHealth(), loadDefaults(), loadTracks(), pollJobs()]); }
 loadAll();
 setInterval(pollJobs, 1200);
 // Auto-upgrade lyric panel when background WhisperX sync.json finishes for the currently selected track
