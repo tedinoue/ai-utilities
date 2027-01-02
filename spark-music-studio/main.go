@@ -27,7 +27,7 @@ import (
 //go:embed index.html
 var indexHTML string
 
-const studioVersion = "1.5.1"
+const studioVersion = "1.5.2"
 
 type SyncLine struct {
 	Idx   int     `json:"idx"`
@@ -130,6 +130,7 @@ type Studio struct {
 
 	workerMu sync.Mutex
 	ace      *residentAce
+	syncMu   sync.Mutex
 }
 
 func NewStudio(cfg Config) *Studio {
@@ -800,16 +801,16 @@ afterExec:
 		_ = os.WriteFile(filepath.Join(outDir, "meta.json"), mb, 0o644)
 	}
 
-	// Best-effort WhisperX lyric alignment when configured
+	// Non-blocking background WhisperX lyric alignment so the track is playable immediately
 	if strings.TrimSpace(job.Lyrics) != "" && s.cfg.WhisperXPython != "" {
 		syncScript := s.resolveScript("sync_lyrics.py")
 		if syncScript != "" {
 			if _, err := os.Stat(s.cfg.WhisperXPython); err == nil {
-				s.mu.Lock()
-				job.Stage = "Syncing lyrics to audio (WhisperX)..."
-				job.Progress = 96
-				s.mu.Unlock()
-				_ = exec.Command(s.cfg.WhisperXPython, syncScript, outDir).Run()
+				go func(py, script, dir string) {
+					s.syncMu.Lock()
+					defer s.syncMu.Unlock()
+					_ = exec.Command(py, script, dir).Run()
+				}(s.cfg.WhisperXPython, syncScript, outDir)
 			}
 		}
 	}

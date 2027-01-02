@@ -192,9 +192,15 @@ def run_one(pipeline: Pipeline, req: dict, models_dir: Path | None = None) -> di
     audio = committed_pcm(session.pcm)
     if not len(audio):
         raise ValueError("empty generated audio")
-    write_wav(audio, session.directory / "music.wav")
     dst_wav = out_dir / "song.wav"
     write_wav(audio, dst_wav)
+    sess_wav = session.directory / "music.wav"
+    try:
+        if sess_wav.exists():
+            sess_wav.unlink()
+        os.link(dst_wav, sess_wav)
+    except OSError:
+        shutil.copy2(dst_wav, sess_wav)
 
     # Save ABC score (including transposed/retimed score) for future melody-preserving remixes
     if options.get("score"):

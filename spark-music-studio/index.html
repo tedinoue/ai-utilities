@@ -254,7 +254,7 @@
   <div class="brand">
     <div class="brand-dot">♪</div>
     <span>Spark Music Studio</span>
-    <span class="badge" style="color:var(--text);border-color:rgba(255,77,121,0.45)">v1.5.1</span>
+    <span class="badge" style="color:var(--text);border-color:rgba(255,77,121,0.45)">v1.5.2</span>
     <span class="badge">ACE Music v1 Flash · 48 kHz Stereo · Local GPU</span>
   </div>
   <div style="display:flex;align-items:center;gap:8px">
@@ -1160,6 +1160,21 @@ async function loadHealth() {
 async function loadAll() { await Promise.all([loadHealth(), loadTracks(), pollJobs()]); }
 loadAll();
 setInterval(pollJobs, 1200);
+// Auto-upgrade lyric panel when background WhisperX sync.json finishes for the currently selected track
+setInterval(async () => {
+  if (!currentId || lyricIsSynced) return;
+  const cur = tracks.find(x => x.id === currentId);
+  if (!cur || !(cur.lyrics || '').trim()) return;
+  try {
+    const r = await fetch('/api/tracks');
+    const d = await r.json();
+    const fresh = (d.tracks || []).find(x => x.id === currentId);
+    if (fresh && fresh.sync && fresh.sync.length) {
+      tracks = d.tracks;
+      renderLyricsPanel(fresh);
+    }
+  } catch (_) {}
+}, 6000);
 </script>
 </body>
 </html>
