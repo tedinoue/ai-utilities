@@ -10,7 +10,7 @@ if os.environ.get("ACE_TURBO") == "1":
     import sys
 
     _orig_import = builtins.__import__
-    _done = {"dit": False, "lm": False, "qwen": False}
+    _done = {"dit": False, "lm": False, "lm_attn": False, "lm_pause": False, "qwen": False}
 
     def _hooked_import(name, globals=None, locals=None, fromlist=(), level=0):
         mod = _orig_import(name, globals, locals, fromlist, level)
@@ -63,6 +63,33 @@ if os.environ.get("ACE_TURBO") == "1":
                     )
                 except Exception as e:
                     print(f"[ace-turbo] LM patch skipped: {e}", file=sys.stderr, flush=True)
+
+        if not _done["lm_attn"] and "acemusic.backend.pytorch.nanovllm.model" in sys.modules:
+            m_mod = sys.modules["acemusic.backend.pytorch.nanovllm.model"]
+            if hasattr(m_mod, "decode_attention"):
+                _done["lm_attn"] = True
+                try:
+                    import ace_turbo
+
+                    ace_turbo.patch_nanovllm_decode_attn()
+                    print(
+                        "[ace-turbo] CUDA active: Split-K FlashDecoding (32 splits x 8 heads)",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                except Exception as e:
+                    print(f"[ace-turbo] LM decode_attention patch skipped: {e}", file=sys.stderr, flush=True)
+
+        if not _done["lm_pause"] and "acemusic.lm.stages" in sys.modules:
+            st_mod = sys.modules["acemusic.lm.stages"]
+            if hasattr(st_mod, "serve"):
+                _done["lm_pause"] = True
+                try:
+                    import ace_turbo
+
+                    ace_turbo.patch_nanovllm_pause()
+                except Exception as e:
+                    print(f"[ace-turbo] LM pause patch skipped: {e}", file=sys.stderr, flush=True)
 
         return mod
 

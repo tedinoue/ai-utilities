@@ -24,7 +24,11 @@ On a single GPU without MPS, the hardware scheduler time-slices two independent 
 | LM music-token decode | `143.8 tok/s` (`6.95 ms/tok`) | `35–45 tok/s` | **3.4× slower** |
 | DiT 768-frame window (BF16) | `~2.4 s` | `~12.8 s` | **5.3× slower** |
 
-Upstream already ships a turn-taking gate (`pause_lm=True` in `acemusic/pipeline.py`), activated by `ACEMUSIC_LOW_VRAM=1`, which pauses LM decode during DiT window synthesis. Enabling `ACEMUSIC_LOW_VRAM=1` on a single-GPU NVIDIA host eliminates dual-context thrashing entirely — even when VRAM is plentiful.
+Upstream already ships a turn-taking gate (`pause_lm=True` in `acemusic/pipeline.py`), activated by `ACEMUSIC_LOW_VRAM=1`, which sends `{"control": "pause"}` to the LM worker during DiT window synthesis. However, upstream only wired `self.controls.hold` into `acemusic/backend/pytorch/lm.py` (`vllm`), **omitting it in `lm_nanovllm.py`** (`paused_seconds = 0.0` even with `ACEMUSIC_LOW_VRAM=1`!). `ace-turbo` hooks `acemusic.lm.stages.serve` so `AceMusicFlashNanoVLLMLM` synchronizes CUDA and waits on `self.controls.hold` cleanly during each audio window — restoring `141.5 tok/s` active LM decode, `1.07 s` 768-frame DiT windows (`9.7×` faster than `10.4 s` contended), and `0.87 s` decoder windows (`3.2×` faster than `2.78 s` contended).
+
+### Finding A2: Serial 8-CTA Decode Attention in `nanovllm/attention.py`
+
+In Qwen3.5 (`num_attention_heads = 8`, `num_key_value_heads = 2`, `head_dim = 256`), upstream's Triton `_decode_kernel[(heads,)]` launches only **8 thread blocks total** across the entire GPU, looping serially `while start < ctx` in `BLOCK = 128` tiles. On long 5-minute tracks (`ctx` growing from `3,501` to `11,450` tokens), ~83% of SMs sit idle while each full-attention layer takes `271–425 µs` (`2.2–3.4 ms/tok` across 8 layers). Our two-stage CUDA-Graph-safe **Split-K FlashDecoding** kernel (`32 splits × 8 heads = 256 CTAs`, 4 warps/block, 128-bit `uint4` K/V loads, reading live `*ctx_ptr` on device) cuts decode attention to **`36.5 µs` at 8K (`7.43×`)** and **`82.9 µs` at 12K (`5.12×`)** with bit-identical parity (`cos = 1.000000`, `0.00000` max error).
 
 ### Finding B: Missing `causal-conv1d` Fallback on Gated DeltaNet Layers
 

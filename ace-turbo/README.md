@@ -6,11 +6,12 @@ Delivers **2.2×–7× faster** warm song generation on single-GPU NVIDIA system
 
 ## What It Does
 
-1. **Eliminates Single-GPU Two-Process CUDA Thrashing (`ACEMUSIC_LOW_VRAM=1`)** — By default, ACE Music v1 Flash runs its `lm` worker (CUDA Graph) and `audio` worker (DiT) concurrently in two separate CUDA processes. Without CUDA MPS, concurrent execution causes severe GPU context-switch thrashing — slowing the LM by **3.4×** (`146 → 43 tok/s`) and DiT windows by **5.3×** (`2.4s → 12.8s/window`). Setting `ACEMUSIC_LOW_VRAM=1` enables upstream's `pause_lm` turn-taking barrier, recovering the full GPU immediately.
-2. **Native CUDA `causal_conv1d_k4` (`cos = 0.999996`)** — Replaces the slow PyTorch `F.conv1d` fallback on Qwen3.5 Gated DeltaNet layers when the optional `causal-conv1d` wheel isn't installed (especially painful on ARM64 / Blackwell).
-3. **Row-Wise × Channel-Wise FP8 E4M3 SwiGLU MLPs (`mlp_only`, `cos = 0.987360`, `1.31×` DiT speedup)** — Single-pass register-resident row-wise BF16→FP8 quantization + fused SwiGLU-to-FP8 kernel + `torch._scaled_mm` FP8 Tensor Cores across all 24 DiT MLP blocks, leaving attention/GDN projections in BF16 to protect outlier channels and audio fidelity.
-4. **Native 128-bit Coalesced W4A16 LM GEMV (`cos = 1.000000`)** — Drops into `nanovllm`'s `Int4Linear` for group-size-32 decode GEMV, matching or beating Triton at ~92% of physical memory bandwidth (`143.8 tok/s` uncontended on GB10).
-5. **Zero-Touch Injection (`sitecustomize.py`)** — Prepend `ace-turbo/` to `PYTHONPATH` and set `ACE_TURBO=1`; ACE's spawned `lm` and `audio` worker subprocesses pick up all kernels automatically with zero edits to upstream files.
+1. **Fixes Missing `pause`/`resume` in `nanovllm` (`lm_nanovllm.py`) + Eliminates Single-GPU CUDA Thrashing (`ACEMUSIC_LOW_VRAM=1`)** — By default, ACE Music v1 Flash runs `lm` (CUDA Graph) and `audio` (DiT) concurrently in two separate CUDA processes. Even with `ACEMUSIC_LOW_VRAM=1`, upstream only checked `self.controls.hold` in the `vllm` worker (`lm.py`) — **`lm_nanovllm.py` never checked `self.controls.hold`**, leaving `paused_seconds = 0.0` and causing continuous dual-context GPU thrashing (`10.4 s` DiT windows, `2.78 s` decoder, `28–33 tok/s` LM on 5-minute tracks). `ace-turbo` hooks `acemusic.lm.stages.serve` to honor `self.controls.hold` cleanly (`torch.cuda.synchronize()` before waiting), cutting 768-frame DiT windows from **`10.4 s → 1.07 s` (`9.7×`)**, decoder from **`2.78 s → 0.87 s` (`3.2×`)**, and restoring active LM decode to **`141.5 tok/s`**!
+2. **Split-K CUDA FlashDecoding for `nanovllm` (`cos = 1.000000`, up to `7.43×` faster at 8K–12K context)** — Replaces upstream's serial 8-CTA Triton `_decode_kernel[(heads,)]` with a CUDA-Graph-capture-safe 32-split × 8-head Split-K FlashDecoding kernel (`128`-bit `uint4` K/V loads), eliminating the 2× end-of-song slowdown on long 5-minute tracks.
+3. **Native CUDA `causal_conv1d_k4` (`cos = 0.999996`)** — Replaces the slow PyTorch `F.conv1d` fallback on Qwen3.5 Gated DeltaNet layers when the optional `causal-conv1d` wheel isn't installed (especially painful on ARM64 / Blackwell).
+4. **Row-Wise × Channel-Wise FP8 E4M3 SwiGLU MLPs (`mlp_only`, `cos = 0.987360`, `1.31×` DiT speedup)** — Single-pass register-resident row-wise BF16→FP8 quantization + fused SwiGLU-to-FP8 kernel + `torch._scaled_mm` FP8 Tensor Cores across all 24 DiT MLP blocks, leaving attention/GDN projections in BF16 to protect outlier channels and audio fidelity.
+5. **Native 128-bit Coalesced W4A16 LM GEMV (`cos = 1.000000`)** — Drops into `nanovllm`'s `Int4Linear` for group-size-32 decode GEMV, hitting ~92% of physical memory bandwidth (`143.8 tok/s` uncontended on GB10).
+6. **Zero-Touch Injection (`sitecustomize.py`)** — Prepend `ace-turbo/` to `PYTHONPATH` and set `ACE_TURBO=1`; ACE's spawned `lm` and `audio` worker subprocesses pick up all kernels automatically with zero edits to upstream files.
 
 ## Requirements
 
@@ -57,7 +58,9 @@ acemusic generate --caption "warm indie acoustic folk" --lyrics "..." --abc --ou
 Confirm activation in stderr logs:
 
 ```text
+[ace-turbo] CUDA active: Split-K FlashDecoding (32 splits x 8 heads)
 [ace-turbo] CUDA active: native 128-bit W4A16 LM GEMV
+[ace-turbo] active: nanovllm pause/resume GPU yield during DiT windows
 [ace-turbo] CUDA active: causal_conv1d_k4 + 24 FP8 SwiGLU MLPs
 ```
 
@@ -72,19 +75,20 @@ If you run [`../spark-music-studio/`](../spark-music-studio/) from a clone of `a
 | Kernel / Stage | Reference | ACE-Turbo | Cosine Parity | Speedup / Notes |
 |---|---|---|---|---|
 | **LM W4A16 GEMV** (`K=2048`, `K=6144`) | Triton (`6.95 ms/tok`) | Native 128-bit CUDA (`6.95 ms/tok`, `143.8 tok/s`) | `1.000000` (`0.00000` max err) | ~92% of 273 GB/s DRAM ceiling |
+| **LM Decode Attention (`ctx=4K / 8K / 12K`)** | Triton 8-CTA (`136.7 / 271.0 / 424.9 µs`) | Split-K 32×8 CUDA (`21.5 / 36.5 / 82.9 µs`) | `1.000000` (`0.00000` max err) | **6.35× / 7.43× / 5.12×** faster (CUDA-Graph safe) |
 | **DiT `causal_conv1d_k4`** | PyTorch `F.conv1d` fallback | Native CUDA `k=4` + SiLU | `0.999996` | Zero external wheel needed |
 | **Single `FP8SwiGLUMLP`** | PyTorch BF16 SwiGLU | Row×Col FP8 + fused SwiGLU-FP8 | `0.997948` | Eliminates `[M, 6144]` BF16 round-trip |
 | **Full 24-layer DiT (`L=1024`)** | PyTorch BF16 (`101.2 ms/NFE`) | `mlp_only` FP8 + CUDA conv1d (`77.5 ms/NFE`) | `0.987360` | **1.31×** faster, **-1.7 GiB** VRAM |
 
-### End-to-End Warm Generation (Full 89.3 s Track with `--abc` Score Planning)
+### End-to-End Warm Generation (90.0 s Track with `--abc` Score Planning, GB10 `sm_121`)
 
-| Stage | Stock Dual-Process (Contended) | ACE-Turbo + `ACEMUSIC_LOW_VRAM=1` | Speedup |
+| Stage | Stock Dual-Process (Contended `nanovllm`) | ACE-Turbo + `nanovllm` Pause + Split-K | Speedup |
 |---|---|---|---|
-| **Plan** | ~3.7 s | **0.25 s** | ~15× |
-| **ABC Score** | ~37 s | **12.5 s** | ~3.0× |
-| **Music Tokens** | 35–45 tok/s | **80–87 tok/s** | ~2.2× |
-| **DiT Window (768 frames, 32 NFE)** | ~12.8 s | **1.80 s** | **~7.1×** |
-| **Total Warm Wall Time (89.3 s audio)** | ~140+ s | **45.4 s (`1.97×` real time)** | **~3.1×** |
+| **Active Music Decode** | 28–45 tok/s | **141.5 tok/s** (`15.9 s` active + `6.0 s` paused) | **3.1×–5.0×** |
+| **DiT Window (768 frames, 16 NFE)** | ~10.4 s (contended) | **1.07 s** | **~9.7×** |
+| **48 kHz Decoder Window** | ~2.78 s (contended) | **0.87 s** | **~3.2×** |
+| **Music + Audio Phase (90.0 s audio)** | ~80+ s | **21.9 s (`4.1×` real time)** | **~3.7×** |
+| **Total Warm Wall Time (incl. 1,093-tok ABC)** | ~140+ s | **44.2 s (`2.04×` real time)** | **~3.2×** |
 
 ## Drop-In AI Agent Setup Prompt
 

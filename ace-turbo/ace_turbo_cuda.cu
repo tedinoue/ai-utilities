@@ -287,7 +287,182 @@ __global__ void k_silu_mul_rowwise_fp8(
     }
 }
 
+// ============================================================================
+// 5. Split-K CUDA FlashDecoding for nanovllm Decode Attention (D == 256, BF16)
+//    - CUDA-Graph-capture safe: reads live *ctx_ptr on device.
+//    - Spreads long KV contexts (up to 24K tokens) across num_splits x heads CTAs
+//      instead of nanovllm's serial 8-CTA Triton loop (5-7.4x faster at 4K-12K).
+//    - 4 warps/block (128 threads), 128-bit uint4 coalesced K/V loads (8 bf16/lane).
+// ============================================================================
+
+__global__ void k_decode_attn_splitk_d256_stage1(
+    const __nv_bfloat16* __restrict__ q,       // [heads, 256]
+    const __nv_bfloat16* __restrict__ k,       // [max_seq, kv_heads, 256]
+    const __nv_bfloat16* __restrict__ v,       // [max_seq, kv_heads, 256]
+    const int32_t* __restrict__ ctx_ptr,       // [1] device live seq len
+    float* __restrict__ partial_o,             // [num_splits, heads, 256]
+    float* __restrict__ partial_m,             // [num_splits, heads]
+    float* __restrict__ partial_l,             // [num_splits, heads]
+    int heads, int kv_heads, int stride_kt, int stride_kb,
+    int stride_vt, int stride_vb, float scale, int num_splits)
+{
+    int split = blockIdx.x;
+    int head = blockIdx.y;
+    if (head >= heads || split >= num_splits) return;
+
+    int ctx = *ctx_ptr;
+    int chunk = (ctx + num_splits - 1) / num_splits;
+    int t_start = split * chunk;
+    int t_end = t_start + chunk;
+    if (t_end > ctx) t_end = ctx;
+
+    int tid = threadIdx.x;
+    int warp_id = tid >> 5;
+    int lane = tid & 31;
+
+    if (t_start >= t_end) {
+        if (tid == 0) {
+            partial_m[split * heads + head] = -INFINITY;
+            partial_l[split * heads + head] = 0.0f;
+        }
+        return;
+    }
+
+    int gqa = heads / kv_heads;
+    int kv_head = head / gqa;
+
+    uint4 q4 = reinterpret_cast<const uint4*>(q + (size_t)head * 256)[lane];
+    const __nv_bfloat16* qp = reinterpret_cast<const __nv_bfloat16*>(&q4);
+    float qv[8];
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        qv[j] = __bfloat162float(qp[j]) * scale;
+    }
+
+    const __nv_bfloat16* k_base = k + (size_t)kv_head * stride_kb;
+    const __nv_bfloat16* v_base = v + (size_t)kv_head * stride_vb;
+
+    float m_w = -INFINITY;
+    float l_w = 0.0f;
+    float acc[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+
+    for (int t = t_start + warp_id; t < t_end; t += 4) {
+        uint4 k4 = __ldg(reinterpret_cast<const uint4*>(k_base + (size_t)t * stride_kt) + lane);
+        const __nv_bfloat16* kp = reinterpret_cast<const __nv_bfloat16*>(&k4);
+        float dot = 0.0f;
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            dot = fmaf(__bfloat162float(kp[j]), qv[j], dot);
+        }
+        #pragma unroll
+        for (int off = 16; off > 0; off >>= 1) {
+            dot += __shfl_xor_sync(0xFFFFFFFFu, dot, off);
+        }
+
+        float m_new = fmaxf(m_w, dot);
+        float alpha = (m_w == -INFINITY) ? 0.0f : __expf(m_w - m_new);
+        float p = __expf(dot - m_new);
+        l_w = l_w * alpha + p;
+        m_w = m_new;
+
+        uint4 v4 = __ldg(reinterpret_cast<const uint4*>(v_base + (size_t)t * stride_vt) + lane);
+        const __nv_bfloat16* vp = reinterpret_cast<const __nv_bfloat16*>(&v4);
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            acc[j] = fmaf(p, __bfloat162float(vp[j]), acc[j] * alpha);
+        }
+    }
+
+    __shared__ float sm_o[4][256];
+    __shared__ float sm_m[4];
+    __shared__ float sm_l[4];
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        sm_o[warp_id][lane * 8 + j] = acc[j];
+    }
+    if (lane == 0) {
+        sm_m[warp_id] = m_w;
+        sm_l[warp_id] = l_w;
+    }
+    __syncthreads();
+
+    float m_blk = -INFINITY;
+    #pragma unroll
+    for (int w = 0; w < 4; ++w) {
+        m_blk = fmaxf(m_blk, sm_m[w]);
+    }
+    float w_scale[4];
+    float l_blk = 0.0f;
+    #pragma unroll
+    for (int w = 0; w < 4; ++w) {
+        float sc = (sm_l[w] > 0.0f) ? __expf(sm_m[w] - m_blk) : 0.0f;
+        w_scale[w] = sc;
+        l_blk += sm_l[w] * sc;
+    }
+
+    float* po = partial_o + ((size_t)split * heads + head) * 256;
+    for (int d = tid; d < 256; d += 128) {
+        float sum = 0.0f;
+        #pragma unroll
+        for (int w = 0; w < 4; ++w) {
+            sum = fmaf(sm_o[w][d], w_scale[w], sum);
+        }
+        po[d] = sum;
+    }
+    if (tid == 0) {
+        partial_m[split * heads + head] = m_blk;
+        partial_l[split * heads + head] = l_blk;
+    }
+}
+
+__global__ void k_decode_attn_splitk_d256_reduce(
+    const float* __restrict__ partial_o,
+    const float* __restrict__ partial_m,
+    const float* __restrict__ partial_l,
+    __nv_bfloat16* __restrict__ out,
+    int heads, int num_splits)
+{
+    int head = blockIdx.x;
+    int d = threadIdx.x;
+    if (head >= heads || d >= 256) return;
+
+    float m_tot = -INFINITY;
+    for (int s = 0; s < num_splits; ++s) {
+        float ms = partial_m[s * heads + head];
+        if (ms > m_tot) m_tot = ms;
+    }
+    float l_tot = 0.0f;
+    float acc = 0.0f;
+    for (int s = 0; s < num_splits; ++s) {
+        float ls = partial_l[s * heads + head];
+        if (ls > 0.0f) {
+            float sc = __expf(partial_m[s * heads + head] - m_tot);
+            l_tot += ls * sc;
+            acc = fmaf(partial_o[((size_t)s * heads + head) * 256 + d], sc, acc);
+        }
+    }
+    out[(size_t)head * 256 + d] = __float2bfloat16(l_tot > 0.0f ? (acc / l_tot) : 0.0f);
+}
+
 extern "C" {
+
+int ace_decode_attn_splitk_d256_bf16(
+    const void* q, const void* k, const void* v, const void* ctx_ptr,
+    void* partial_o, void* partial_m, void* partial_l, void* out,
+    int heads, int kv_heads, int stride_kt, int stride_kb,
+    int stride_vt, int stride_vb, float scale, int num_splits, void* stream_ptr)
+{
+    cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
+    dim3 g1(num_splits, heads);
+    k_decode_attn_splitk_d256_stage1<<<g1, 128, 0, stream>>>(
+        (const __nv_bfloat16*)q, (const __nv_bfloat16*)k, (const __nv_bfloat16*)v,
+        (const int32_t*)ctx_ptr, (float*)partial_o, (float*)partial_m, (float*)partial_l,
+        heads, kv_heads, stride_kt, stride_kb, stride_vt, stride_vb, scale, num_splits);
+    k_decode_attn_splitk_d256_reduce<<<heads, 256, 0, stream>>>(
+        (const float*)partial_o, (const float*)partial_m, (const float*)partial_l,
+        (__nv_bfloat16*)out, heads, num_splits);
+    return 0;
+}
 
 int ace_gemv_w4a16_g32_bf16(
     const void* x, const void* qweight, const void* scale, const void* zero,

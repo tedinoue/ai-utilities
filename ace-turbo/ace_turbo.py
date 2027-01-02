@@ -49,6 +49,14 @@ def _get_lib():
             ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
         ]
         lib.ace_silu_mul_rowwise_fp8.restype = ctypes.c_int
+
+        lib.ace_decode_attn_splitk_d256_bf16.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, ctypes.c_float, ctypes.c_int, ctypes.c_void_p,
+        ]
+        lib.ace_decode_attn_splitk_d256_bf16.restype = ctypes.c_int
         _LIB = lib
     return _LIB
 
@@ -93,6 +101,129 @@ def patch_nanovllm_w4a16():
 
     Int4Linear.kernel = fast_kernel
     return orig_kernel
+
+
+# ---------------------------------------------------------------------------
+# 1b. Split-K CUDA FlashDecoding for nanovllm decode_attention (D == 256)
+# ---------------------------------------------------------------------------
+
+_ATTN_SPLITS = 32
+_ATTN_SCRATCH = {}
+
+
+def _get_attn_scratch(heads: int, device: torch.device):
+    key = (device, heads)
+    buf = _ATTN_SCRATCH.get(key)
+    if buf is None:
+        po = torch.empty((_ATTN_SPLITS, heads, 256), dtype=torch.float32, device=device)
+        pm = torch.empty((_ATTN_SPLITS, heads), dtype=torch.float32, device=device)
+        pl = torch.empty((_ATTN_SPLITS, heads), dtype=torch.float32, device=device)
+        buf = (po, pm, pl)
+        _ATTN_SCRATCH[key] = buf
+    return buf
+
+
+def patch_nanovllm_decode_attn():
+    from acemusic.backend.pytorch.nanovllm import attention as attn_mod
+    from acemusic.backend.pytorch.nanovllm import model as model_mod
+
+    lib = _get_lib()
+    orig_fn = attn_mod.decode_attention
+
+    def fast_decode_attention(query, cache, slot, scale, out):
+        keys = cache.k_layer(slot)
+        values = cache.v_layer(slot)
+        heads, dim = query.shape
+        kv_heads = keys.shape[1]
+        if (
+            dim == 256
+            and query.is_cuda
+            and query.dtype == torch.bfloat16
+            and keys.dtype == torch.bfloat16
+            and values.dtype == torch.bfloat16
+            and out.dtype == torch.bfloat16
+            and query.is_contiguous()
+            and out.is_contiguous()
+            and keys.stride(2) == 1
+            and values.stride(2) == 1
+            and (heads % kv_heads == 0)
+        ):
+            po, pm, pl = _get_attn_scratch(heads, query.device)
+            lib.ace_decode_attn_splitk_d256_bf16(
+                ctypes.c_void_p(query.data_ptr()),
+                ctypes.c_void_p(keys.data_ptr()),
+                ctypes.c_void_p(values.data_ptr()),
+                ctypes.c_void_p(cache.ctx.data_ptr()),
+                ctypes.c_void_p(po.data_ptr()),
+                ctypes.c_void_p(pm.data_ptr()),
+                ctypes.c_void_p(pl.data_ptr()),
+                ctypes.c_void_p(out.data_ptr()),
+                ctypes.c_int(heads),
+                ctypes.c_int(kv_heads),
+                ctypes.c_int(keys.stride(0)),
+                ctypes.c_int(keys.stride(1)),
+                ctypes.c_int(values.stride(0)),
+                ctypes.c_int(values.stride(1)),
+                ctypes.c_float(float(scale)),
+                ctypes.c_int(_ATTN_SPLITS),
+                _cur_stream(),
+            )
+            return out
+        return orig_fn(query, cache, slot, scale, out)
+
+    attn_mod.decode_attention = fast_decode_attention
+    model_mod.decode_attention = fast_decode_attention
+    return orig_fn
+
+
+# ---------------------------------------------------------------------------
+# 1c. Honor coordinator pause/resume control in nanovllm LM worker
+# ---------------------------------------------------------------------------
+
+def _wrap_nanovllm_class(cls):
+    if getattr(cls, "_ace_turbo_pause_wrapped", False):
+        return
+    from time import perf_counter
+    orig_pick = cls.pick
+
+    def pause_aware_pick(self, *args, **kwargs):
+        if self.controls.hold.is_set():
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+            t0 = perf_counter()
+            self.controls.hold.wait_clear(timeout=15.0)
+            self.paused_seconds += perf_counter() - t0
+        return orig_pick(self, *args, **kwargs)
+
+    cls.pick = pause_aware_pick
+    cls._ace_turbo_pause_wrapped = True
+
+
+def patch_nanovllm_pause():
+    """Hook acemusic.lm.stages.serve so python -m acemusic.backend.pytorch.lm_nanovllm (__main__) gets pause/resume."""
+    import sys
+    from acemusic.lm import stages as stages_mod
+
+    if getattr(stages_mod, "_ace_turbo_serve_wrapped", False):
+        return
+    orig_serve = stages_mod.serve
+
+    def turbo_serve(factory, *args, **kwargs):
+        def wrapped_factory():
+            inst = factory()
+            if type(inst).__name__ == "AceMusicFlashNanoVLLMLM":
+                _wrap_nanovllm_class(type(inst))
+                print(
+                    "[ace-turbo] active: nanovllm pause/resume GPU yield during DiT windows",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            return inst
+        return orig_serve(wrapped_factory, *args, **kwargs)
+
+    stages_mod.serve = turbo_serve
+    stages_mod._ace_turbo_serve_wrapped = True
+    return orig_serve
 
 
 # ---------------------------------------------------------------------------

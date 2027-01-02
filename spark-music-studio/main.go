@@ -27,7 +27,7 @@ import (
 //go:embed index.html
 var indexHTML string
 
-const studioVersion = "1.5.0"
+const studioVersion = "1.5.1"
 
 type SyncLine struct {
 	Idx   int     `json:"idx"`

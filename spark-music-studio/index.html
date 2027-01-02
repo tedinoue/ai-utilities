@@ -92,6 +92,23 @@
   }
   .toggle-row span { font-size: 13px; color: var(--text); }
   .toggle-row small { display: block; font-size: 11px; color: var(--dim); }
+  .help-q {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 14px; height: 14px; border-radius: 50%; margin-left: 4px;
+    background: rgba(255,255,255,0.08); border: 1px solid var(--border);
+    color: var(--dim); font-size: 10px; font-weight: 700; line-height: 1;
+    cursor: help; vertical-align: middle; text-transform: none; letter-spacing: 0;
+    transition: all .12s;
+  }
+  .help-q:hover, .help-q:focus { color: #fff; border-color: var(--accent); background: rgba(255,77,121,0.28); outline: none; }
+  #floatingTip {
+    position: fixed; z-index: 9999; pointer-events: none;
+    max-width: 280px; padding: 8px 10px; border-radius: 9px;
+    background: #1c1c28; border: 1px solid rgba(255,77,121,0.45);
+    box-shadow: 0 8px 24px rgba(0,0,0,0.55);
+    color: #ececf4; font-size: 12px; line-height: 1.45; font-weight: 400;
+    opacity: 0; transition: opacity .1s ease; display: none;
+  }
   .create-btn {
     width: 100%; border: none; border-radius: 12px; padding: 12px;
     background: var(--grad); color: #fff; font-weight: 700; font-size: 15px;
@@ -237,7 +254,7 @@
   <div class="brand">
     <div class="brand-dot">♪</div>
     <span>Spark Music Studio</span>
-    <span class="badge" style="color:var(--text);border-color:rgba(255,77,121,0.45)">v1.5.0</span>
+    <span class="badge" style="color:var(--text);border-color:rgba(255,77,121,0.45)">v1.5.1</span>
     <span class="badge">ACE Music v1 Flash · 48 kHz Stereo · Local GPU</span>
   </div>
   <div style="display:flex;align-items:center;gap:8px">
@@ -266,14 +283,14 @@
     </div>
     <div>
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px">
-        <label style="margin:0">Style of Music</label>
+        <label style="margin:0">Style of Music <span class="help-q" tabindex="0" data-tip="Describe genre, vocals, instruments, mood, and mix style. Click tags below to stack or toggle them.">?</span></label>
         <button class="icon-btn" style="padding:2px 7px;font-size:10px" onclick="document.getElementById('style').value='';syncStyleChips()" title="Clear style tags">Clear</button>
       </div>
       <textarea id="style" rows="3" placeholder="Click tags below to stack styles, or type your own description..." oninput="syncStyleChips()"></textarea>
       <div class="chips" id="styleChips" style="max-height:112px;overflow-y:auto;padding-right:2px"></div>
     </div>
     <div>
-      <label>Lyrics</label>
+      <label>Lyrics <span class="help-q" tabindex="0" data-tip="Use section tags like [verse], [chorus], [bridge], and [outro] to guide song structure. Leave blank (or write [Instrumental]) for an instrumental track.">?</span></label>
       <div class="chips" style="margin-bottom:6px;margin-top:0">
         <span class="chip" onclick="ins('[intro]\n')">+ [intro]</span>
         <span class="chip" onclick="ins('[verse]\n')">+ [verse]</span>
@@ -286,7 +303,7 @@
     <div id="keepMelodyBox" style="display:none;flex-direction:column;gap:8px;border:1px solid rgba(255,77,121,0.55);background:rgba(255,77,121,0.09);border-radius:10px;padding:9px 11px">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
         <div>
-          <span style="font-size:13px;color:var(--text)">🎼 Keep original melody</span>
+          <span style="font-size:13px;color:var(--text)">🎼 Keep original melody <span class="help-q" tabindex="0" data-tip="Locks the new song to the saved ABC sheet-music melody so you can change genre, vocals, or instruments while keeping the tune.">?</span></span>
           <small id="keepMelodySrc" style="display:block;font-size:11px;color:var(--dim)">Using saved ABC score</small>
         </div>
         <div style="display:flex;align-items:center;gap:8px">
@@ -296,12 +313,12 @@
       </div>
       <div class="row" style="gap:6px">
         <div>
-          <label style="font-size:10px">Key Shift (semi)</label>
-          <input type="number" id="scoreSemitones" value="0" min="-12" max="12" step="1" title="Transpose melody & chords (-12..+12 semitones)">
+          <label style="font-size:10px">Key Shift (semi) <span class="help-q" tabindex="0" data-tip="Transpose the entire score (melody + chords) up or down by semitones (-12 to +12) to fit a different singer or mood.">?</span></label>
+          <input type="number" id="scoreSemitones" value="0" min="-12" max="12" step="1">
         </div>
         <div>
-          <label style="font-size:10px">Vocal Octave</label>
-          <select id="scoreOctaves" title="Shift vocal line by octaves (+1 for female, -1 for male)">
+          <label style="font-size:10px">Vocal Octave <span class="help-q" tabindex="0" data-tip="Shifts ONLY the vocal melody line by whole octaves while leaving chords and accompaniment in place. Use +1 to move a male song up for a female singer, or -1 for the reverse.">?</span></label>
+          <select id="scoreOctaves">
             <option value="0">0 (Original)</option>
             <option value="1">+1 Oct (Higher)</option>
             <option value="-1">-1 Oct (Lower)</option>
@@ -312,26 +329,26 @@
       </div>
       <div class="row" style="gap:6px">
         <div>
-          <label style="font-size:10px">Remix Speed (0.5–2×)</label>
+          <label style="font-size:10px">Remix Speed (0.5–2×) <span class="help-q" tabindex="0" data-tip="Scale the score tempo relatively (e.g. 1.2 = 20% faster, 0.85 = slower ballad). Leave blank if setting Target BPM instead.">?</span></label>
           <input type="number" id="scoreSpeed" placeholder="1.0" min="0.5" max="2.0" step="0.05">
         </div>
         <div>
-          <label style="font-size:10px">Or Target BPM</label>
+          <label style="font-size:10px">Or Target BPM <span class="help-q" tabindex="0" data-tip="Retimes the ABC score to an exact tempo (30–300 BPM). Overrides Remix Speed if set.">?</span></label>
           <input type="number" id="scoreBpm" placeholder="Original" min="30" max="300" step="1">
         </div>
       </div>
       <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--text);gap:8px">
         <label style="display:inline-flex;align-items:center;gap:5px;margin:0;text-transform:none;cursor:pointer">
-          <input type="checkbox" id="scoreChords" checked style="accent-color:var(--accent)"> Keep chords
+          <input type="checkbox" id="scoreChords" checked style="accent-color:var(--accent)"> Keep chords <span class="help-q" tabindex="0" data-tip="Checked: preserves original chord progression. Unchecked: strips chords so the new genre invents fresh harmony under the same melody.">?</span>
         </label>
         <label style="display:inline-flex;align-items:center;gap:5px;margin:0;text-transform:none;cursor:pointer">
-          <input type="checkbox" id="scoreInstrumental" style="accent-color:var(--accent)"> Instrumental cover
+          <input type="checkbox" id="scoreInstrumental" style="accent-color:var(--accent)"> Instrumental cover <span class="help-q" tabindex="0" data-tip="Hands the sung vocal melody to an instrument and turns off singing — turns any vocal song into an instrumental cover.">?</span>
         </label>
       </div>
     </div>
     <div class="toggle-row" id="styleRefBox" style="display:none;border-color:rgba(126,231,135,0.5);background:rgba(126,231,135,0.08)">
       <div>
-        <span>🎨 Style Reference (20s)</span>
+        <span>🎨 Style Reference (20s) <span class="help-q" tabindex="0" data-tip="Feeds the loudest 20-second clip of the chosen song into ACE Flash so the new song matches its sonic vibe, instruments, and production without copying its lyrics or melody.">?</span></span>
         <small id="styleRefSrc">Using production vibe from track</small>
       </div>
       <button class="icon-btn" onclick="clearStyleRef()" title="Detach style reference">×</button>
@@ -339,7 +356,7 @@
     <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:9px 11px;display:flex;flex-direction:column;gap:8px" id="clipBox">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
         <div>
-          <span style="font-size:13px;color:var(--text)">🎧 Audio Clip (Extend / Remix)</span>
+          <span style="font-size:13px;color:var(--text)">🎧 Audio Clip (Extend / Remix) <span class="help-q" tabindex="0" data-tip="Upload any MP3/WAV/M4A (or click Extend on a track). Cover transcribes the melody to ABC for full genre remixes; Extend continues the exact audio past the cut point; Re-render restyles the clip at the same length.">?</span></span>
           <small id="clipInfo" style="display:block;font-size:11px;color:var(--dim)">Upload a 10–60s MP3/WAV to extend or re-render</small>
         </div>
         <div style="display:flex;gap:5px;align-items:center">
@@ -361,18 +378,18 @@
     </div>
     <div class="toggle-row">
       <div>
-        <span>ABC Musical Score Planning</span>
+        <span>ABC Musical Score Planning <span class="help-q" tabindex="0" data-tip="Has the AI compose a full symbolic ABC sheet-music score before generating audio. Stronger melodies and structure, and saves the score so you can Remix the melody later.">?</span></span>
         <small>Composes melody &amp; chords before audio</small>
       </div>
       <input type="checkbox" id="abc" checked style="width:18px;height:18px;accent-color:var(--accent)">
     </div>
     <div class="row">
       <div>
-        <label>Duration (sec)</label>
+        <label>Duration (sec) <span class="help-q" tabindex="0" data-tip="Target length in seconds (15–600). Leave blank (Auto) to let the AI choose a natural length that fits your lyrics.">?</span></label>
         <input type="number" id="duration" placeholder="Auto" min="15" max="600">
       </div>
       <div>
-        <label>Seed</label>
+        <label>Seed <span class="help-q" tabindex="0" data-tip="Optional integer seed for reproducible takes. Leave blank for a fresh random variation every time.">?</span></label>
         <input type="number" id="seed" placeholder="Random">
       </div>
     </div>
@@ -381,17 +398,17 @@
       <div style="display:flex;flex-direction:column;gap:8px;margin-top:9px">
         <div class="row" style="gap:6px">
           <div>
-            <label style="font-size:10px">BPM</label>
+            <label style="font-size:10px">BPM <span class="help-q" tabindex="0" data-tip="Lock a specific tempo in beats per minute (30–300). Leave blank to let the AI pick a tempo matching your style.">?</span></label>
             <input type="number" id="bpm" placeholder="Auto" min="30" max="300" step="1">
           </div>
           <div>
-            <label style="font-size:10px">Key</label>
+            <label style="font-size:10px">Key <span class="help-q" tabindex="0" data-tip="Musical key and scale, e.g. 'G minor', 'C major', 'F# minor', 'D dorian'. Leave blank for Auto.">?</span></label>
             <input type="text" id="keyscale" placeholder="Auto (e.g. G minor)">
           </div>
         </div>
         <div class="row" style="gap:6px">
           <div>
-            <label style="font-size:10px">Time Sig</label>
+            <label style="font-size:10px">Time Sig <span class="help-q" tabindex="0" data-tip="Meter / beats per bar. 4/4 is standard pop/rock/synth; 3/4 is waltz; 6/8 is swinging folk/ballad; 5/4 is jazz/prog.">?</span></label>
             <select id="timesignature">
               <option value="">Auto</option>
               <option value="4/4">4/4</option>
@@ -402,7 +419,7 @@
             </select>
           </div>
           <div>
-            <label style="font-size:10px">Vocal Lang</label>
+            <label style="font-size:10px">Vocal Lang <span class="help-q" tabindex="0" data-tip="Hints the singer's pronunciation and accent language (ISO code). Leave Auto for English or mixed lyrics.">?</span></label>
             <select id="language">
               <option value="">Auto</option>
               <option value="en">English (en)</option>
@@ -418,15 +435,15 @@
         </div>
         <div class="row" style="gap:6px">
           <div>
-            <label style="font-size:10px">DiT Sampler</label>
-            <select id="sampler" title="ab3 (15 steps) and midpoint (16 steps) are ~2x faster than euler (32 steps)">
+            <label style="font-size:10px">DiT Sampler <span class="help-q" tabindex="0" data-tip="ODE solver that turns latents into stereo audio:&#10;• Euler (32 steps): rock-solid baseline.&#10;• AB3 (15 steps): 3rd-order multistep solver — ~2× faster audio rendering with near-identical quality!&#10;• Midpoint (16 steps / 32 evals): 2nd-order RK solver — same speed as Euler, sharpest fine detail.">?</span></label>
+            <select id="sampler">
               <option value="euler">Euler (32 steps, default)</option>
               <option value="ab3">AB3 (15 steps, ~2× fast)</option>
-              <option value="midpoint">Midpoint (16 steps, ~2× fast)</option>
+              <option value="midpoint">Midpoint (16 steps, sharp)</option>
             </select>
           </div>
           <div>
-            <label style="font-size:10px">Hissyfilter (<span id="hissyVal">Off</span>)</label>
+            <label style="font-size:10px">Hissyfilter (<span id="hissyVal">Off</span>) <span class="help-q" tabindex="0" data-tip="Optional neural post-filter after the audio decoder that tames high-frequency hiss and metallic artifacts. Off (0) = raw output; 0.3–0.6 = subtle polish; 1.0 = maximum smoothing.">?</span></label>
             <input type="range" id="hissyfilter" min="0" max="1" step="0.1" value="0" oninput="document.getElementById('hissyVal').textContent=this.value==='0'?'Off':this.value" style="margin-top:6px">
           </div>
         </div>
@@ -488,7 +505,34 @@
 </footer>
 
 <audio id="audio"></audio>
+<div id="floatingTip"></div>
 <script>
+// Instant floating tooltip handler (never clipped by sidebar scroll container)
+(function initTooltips() {
+  const tip = document.getElementById('floatingTip');
+  function show(el) {
+    const text = el.getAttribute('data-tip');
+    if (!text) return;
+    tip.textContent = text;
+    tip.style.whiteSpace = 'pre-line';
+    tip.style.display = 'block';
+    const r = el.getBoundingClientRect();
+    const tw = tip.offsetWidth || 260;
+    const th = tip.offsetHeight || 60;
+    let left = r.right + 10;
+    if (left + tw > window.innerWidth - 12) left = Math.max(12, r.left - tw - 10);
+    let top = r.top - 6;
+    if (top + th > window.innerHeight - 12) top = Math.max(12, window.innerHeight - th - 12);
+    tip.style.left = left + 'px';
+    tip.style.top = top + 'px';
+    tip.style.opacity = '1';
+  }
+  function hide() { tip.style.opacity = '0'; tip.style.display = 'none'; }
+  document.addEventListener('mouseover', e => { const q = e.target.closest('.help-q'); if (q) show(q); });
+  document.addEventListener('mouseout', e => { if (e.target.closest('.help-q')) hide(); });
+  document.addEventListener('focusin', e => { const q = e.target.closest('.help-q'); if (q) show(q); });
+  document.addEventListener('focusout', e => { if (e.target.closest('.help-q')) hide(); });
+})();
 const STYLE_TAGS = [
   "synthwave", "retrowave", "cinematic orchestral", "cyberpunk", "ambient",
   "indie folk", "acoustic folk", "classic rock", "alt-rock", "synth pop",
