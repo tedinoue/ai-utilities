@@ -282,15 +282,58 @@
       </div>
       <textarea id="lyrics" rows="9" placeholder="[verse]&#10;Write your lyrics here (or leave blank for instrumental)..." oninput="syncCharCount()"></textarea>
     </div>
-    <div class="toggle-row" id="keepMelodyBox" style="display:none;border-color:rgba(255,77,121,0.55);background:rgba(255,77,121,0.09)">
+    <div id="keepMelodyBox" style="display:none;flex-direction:column;gap:8px;border:1px solid rgba(255,77,121,0.55);background:rgba(255,77,121,0.09);border-radius:10px;padding:9px 11px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <div>
+          <span style="font-size:13px;color:var(--text)">🎼 Keep original melody</span>
+          <small id="keepMelodySrc" style="display:block;font-size:11px;color:var(--dim)">Using saved ABC score</small>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <input type="checkbox" id="keepMelody" checked style="width:18px;height:18px;accent-color:var(--accent)">
+          <button class="icon-btn" onclick="clearScoreLock()" title="Detach score">×</button>
+        </div>
+      </div>
+      <div class="row" style="gap:6px">
+        <div>
+          <label style="font-size:10px">Key Shift (semi)</label>
+          <input type="number" id="scoreSemitones" value="0" min="-12" max="12" step="1" title="Transpose melody & chords (-12..+12 semitones)">
+        </div>
+        <div>
+          <label style="font-size:10px">Vocal Octave</label>
+          <select id="scoreOctaves" title="Shift vocal line by octaves (+1 for female, -1 for male)">
+            <option value="0">0 (Original)</option>
+            <option value="1">+1 Oct (Higher)</option>
+            <option value="-1">-1 Oct (Lower)</option>
+            <option value="2">+2 Oct</option>
+            <option value="-2">-2 Oct</option>
+          </select>
+        </div>
+      </div>
+      <div class="row" style="gap:6px">
+        <div>
+          <label style="font-size:10px">Remix Speed (0.5–2×)</label>
+          <input type="number" id="scoreSpeed" placeholder="1.0" min="0.5" max="2.0" step="0.05">
+        </div>
+        <div>
+          <label style="font-size:10px">Or Target BPM</label>
+          <input type="number" id="scoreBpm" placeholder="Original" min="30" max="300" step="1">
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--text);gap:8px">
+        <label style="display:inline-flex;align-items:center;gap:5px;margin:0;text-transform:none;cursor:pointer">
+          <input type="checkbox" id="scoreChords" checked style="accent-color:var(--accent)"> Keep chords
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:5px;margin:0;text-transform:none;cursor:pointer">
+          <input type="checkbox" id="scoreInstrumental" style="accent-color:var(--accent)"> Instrumental cover
+        </label>
+      </div>
+    </div>
+    <div class="toggle-row" id="styleRefBox" style="display:none;border-color:rgba(126,231,135,0.5);background:rgba(126,231,135,0.08)">
       <div>
-        <span>🎼 Keep original melody</span>
-        <small id="keepMelodySrc">Using saved ABC score</small>
+        <span>🎨 Style Reference (20s)</span>
+        <small id="styleRefSrc">Using production vibe from track</small>
       </div>
-      <div style="display:flex;align-items:center;gap:8px">
-        <input type="checkbox" id="keepMelody" checked style="width:18px;height:18px;accent-color:var(--accent)">
-        <button class="icon-btn" onclick="clearScoreLock()" title="Detach score">×</button>
-      </div>
+      <button class="icon-btn" onclick="clearStyleRef()" title="Detach style reference">×</button>
     </div>
     <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:9px 11px;display:flex;flex-direction:column;gap:8px" id="clipBox">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
@@ -332,6 +375,62 @@
         <input type="number" id="seed" placeholder="Random">
       </div>
     </div>
+    <details id="v050Controls" style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:8px 11px">
+      <summary style="cursor:pointer;font-size:12px;font-weight:600;color:var(--text);user-select:none">🎛 Musical &amp; v0.5.0 Audio Controls</summary>
+      <div style="display:flex;flex-direction:column;gap:8px;margin-top:9px">
+        <div class="row" style="gap:6px">
+          <div>
+            <label style="font-size:10px">BPM</label>
+            <input type="number" id="bpm" placeholder="Auto" min="30" max="300" step="1">
+          </div>
+          <div>
+            <label style="font-size:10px">Key</label>
+            <input type="text" id="keyscale" placeholder="Auto (e.g. G minor)">
+          </div>
+        </div>
+        <div class="row" style="gap:6px">
+          <div>
+            <label style="font-size:10px">Time Sig</label>
+            <select id="timesignature">
+              <option value="">Auto</option>
+              <option value="4/4">4/4</option>
+              <option value="3/4">3/4 (Waltz)</option>
+              <option value="6/8">6/8</option>
+              <option value="2/4">2/4</option>
+              <option value="5/4">5/4</option>
+            </select>
+          </div>
+          <div>
+            <label style="font-size:10px">Vocal Lang</label>
+            <select id="language">
+              <option value="">Auto</option>
+              <option value="en">English (en)</option>
+              <option value="es">Spanish (es)</option>
+              <option value="fr">French (fr)</option>
+              <option value="de">German (de)</option>
+              <option value="it">Italian (it)</option>
+              <option value="ja">Japanese (ja)</option>
+              <option value="ko">Korean (ko)</option>
+              <option value="zh">Chinese (zh)</option>
+            </select>
+          </div>
+        </div>
+        <div class="row" style="gap:6px">
+          <div>
+            <label style="font-size:10px">DiT Sampler</label>
+            <select id="sampler" title="ab3 (15 steps) and midpoint (16 steps) are ~2x faster than euler (32 steps)">
+              <option value="euler">Euler (32 steps, default)</option>
+              <option value="ab3">AB3 (15 steps, ~2× fast)</option>
+              <option value="midpoint">Midpoint (16 steps, ~2× fast)</option>
+            </select>
+          </div>
+          <div>
+            <label style="font-size:10px">Hissyfilter (<span id="hissyVal">Off</span>)</label>
+            <input type="range" id="hissyfilter" min="0" max="1" step="0.1" value="0" oninput="document.getElementById('hissyVal').textContent=this.value==='0'?'Off':this.value" style="margin-top:6px">
+          </div>
+        </div>
+      </div>
+    </details>
     <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--dim);padding:0 2px">
       <span>ACE prompt budget (style + lyrics)</span>
       <span id="charCount">0 / 4,096 chars</span>
@@ -635,12 +734,34 @@ document.getElementById('pSeek').oninput = (e) => {
 document.getElementById('pVol').oninput = (e) => { audio.volume = parseFloat(e.target.value); };
 
 let scoreFromId = '';
+let styleFromId = '';
 let activeClipId = '';
 let activeClipDur = 0;
 
 function clearScoreLock() {
   scoreFromId = '';
   document.getElementById('keepMelodyBox').style.display = 'none';
+  document.getElementById('scoreSemitones').value = '0';
+  document.getElementById('scoreOctaves').value = '0';
+  document.getElementById('scoreSpeed').value = '';
+  document.getElementById('scoreBpm').value = '';
+  document.getElementById('scoreChords').checked = true;
+  document.getElementById('scoreInstrumental').checked = false;
+}
+
+function clearStyleRef() {
+  styleFromId = '';
+  document.getElementById('styleRefBox').style.display = 'none';
+}
+
+function useStyleRef(id, ev) {
+  if (ev) ev.stopPropagation();
+  const t = tracks.find(x => x.id === id);
+  if (!t) return;
+  styleFromId = t.id;
+  document.getElementById('styleRefSrc').textContent = '20s style vibe from "' + t.title + '"';
+  document.getElementById('styleRefBox').style.display = 'flex';
+  document.getElementById('style').focus();
 }
 
 function clearClip() {
@@ -708,8 +829,16 @@ function resetCreateForm() {
   document.getElementById('lyrics').value = '';
   document.getElementById('seed').value = '';
   document.getElementById('duration').value = '';
+  document.getElementById('bpm').value = '';
+  document.getElementById('keyscale').value = '';
+  document.getElementById('timesignature').value = '';
+  document.getElementById('language').value = '';
+  document.getElementById('sampler').value = 'euler';
+  document.getElementById('hissyfilter').value = '0';
+  document.getElementById('hissyVal').textContent = 'Off';
   document.getElementById('abc').checked = true;
   clearScoreLock();
+  clearStyleRef();
   clearClip();
   syncStyleChips();
   document.getElementById('title').focus();
@@ -793,6 +922,7 @@ async function deleteTrack(id, ev) {
       lyricTimeline = [];
     }
     if (scoreFromId === id) clearScoreLock();
+    if (styleFromId === id) clearStyleRef();
     tracks = tracks.filter(x => x.id !== id);
     renderTracks();
   } catch (e) {
@@ -816,6 +946,7 @@ function renderTracks() {
         <div>${fmt(t.duration_sec)} · ${t.size_mb.toFixed(1)} MB</div>
         <div class="track-actions">
           <button class="icon-btn" onclick="reuseTrack('${esc(t.id)}', event)">Remix</button>
+          <button class="icon-btn" onclick="useStyleRef('${esc(t.id)}', event)" title="Use 20s of this track as a v0.5.0 style/production reference">Style Ref</button>
           <button class="icon-btn" onclick="extendTrack('${esc(t.id)}', event)" title="Extend or re-render from this audio">Extend</button>
           <button class="icon-btn" onclick="exportVideo('${esc(t.id)}', this, event)">${t.video_url ? 'MP4 ↓' : 'Video 🎬'}</button>
           <a class="icon-btn" href="${esc(t.audio_url)}" download="${esc(t.id)}.wav" onclick="event.stopPropagation()">WAV ↓</a>
@@ -856,9 +987,21 @@ async function createSong() {
     const dur = parseFloat(document.getElementById('duration').value) || 0;
     const seed = parseInt(document.getElementById('seed').value, 10) || 0;
     const eng = document.getElementById('engine').value || 'ace';
+    const bpm = parseFloat(document.getElementById('bpm').value) || 0;
+    const keyscale = document.getElementById('keyscale').value.trim();
+    const timesignature = document.getElementById('timesignature').value;
+    const language = document.getElementById('language').value;
+    const sampler = document.getElementById('sampler').value;
+    const hissyfilter = parseFloat(document.getElementById('hissyfilter').value) || 0;
     const useScore = eng === 'ace' && !activeClipId && scoreFromId && document.getElementById('keepMelody').checked ? scoreFromId : '';
     const clipMode = eng === 'ace' && activeClipId ? document.getElementById('clipMode').value : '';
     const clipAt = clipMode === 'extend' ? (parseFloat(document.getElementById('clipAt').value) || 0) : 0;
+    const scoreSemitones = parseInt(document.getElementById('scoreSemitones').value, 10) || 0;
+    const scoreOctaves = parseInt(document.getElementById('scoreOctaves').value, 10) || 0;
+    const scoreBpm = parseFloat(document.getElementById('scoreBpm').value) || 0;
+    const scoreSpeed = scoreBpm > 0 ? 0 : (parseFloat(document.getElementById('scoreSpeed').value) || 0);
+    const scoreChords = document.getElementById('scoreChords').checked;
+    const scoreInstrumental = document.getElementById('scoreInstrumental').checked;
     const res = await fetch('/api/generate', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
@@ -869,11 +1012,24 @@ async function createSong() {
         lyrics: document.getElementById('lyrics').value,
         abc: document.getElementById('abc').checked,
         score_from: useScore,
+        style_from: eng === 'ace' ? styleFromId : '',
         clip_id: eng === 'ace' ? activeClipId : '',
         clip_mode: clipMode,
         clip_at: clipAt,
         duration: dur,
-        seed
+        seed,
+        bpm,
+        keyscale,
+        timesignature,
+        language,
+        sampler,
+        hissyfilter,
+        score_semitones: scoreSemitones,
+        score_octaves: scoreOctaves,
+        score_bpm: scoreBpm,
+        score_speed: scoreSpeed,
+        score_chords: scoreChords,
+        score_instrumental: scoreInstrumental
       })
     });
     if (!res.ok) {

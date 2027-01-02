@@ -52,27 +52,40 @@ type TrackMeta struct {
 }
 
 type Job struct {
-	ID        string   `json:"id"`
-	Title     string   `json:"title"`
-	Engine    string   `json:"engine"` // ace | groova
-	Style     string   `json:"style"`
-	Lyrics    string   `json:"lyrics"`
-	ABC       bool     `json:"abc"`
-	ScoreFrom string   `json:"score_from,omitempty"`
-	ClipID    string   `json:"clip_id,omitempty"`
-	ClipMode  string   `json:"clip_mode,omitempty"` // extend | rerender
-	ClipAt    float64  `json:"clip_at,omitempty"`
-	Seed      int      `json:"seed"`
-	Duration  float64  `json:"duration"`
-	Status    string   `json:"status"` // queued | running | done | error
-	Stage     string   `json:"stage"`
-	Progress  int      `json:"progress"` // 0..100
-	StartedAt string   `json:"started_at"`
-	ElapsedS  float64  `json:"elapsed_s"`
-	Logs      []string `json:"logs"`
-	Error     string   `json:"error,omitempty"`
-	TrackID   string   `json:"track_id,omitempty"`
-	started   time.Time
+	ID                string   `json:"id"`
+	Title             string   `json:"title"`
+	Engine            string   `json:"engine"` // ace | groova
+	Style             string   `json:"style"`
+	Lyrics            string   `json:"lyrics"`
+	ABC               bool     `json:"abc"`
+	ScoreFrom         string   `json:"score_from,omitempty"`
+	StyleFrom         string   `json:"style_from,omitempty"`
+	ClipID            string   `json:"clip_id,omitempty"`
+	ClipMode          string   `json:"clip_mode,omitempty"` // extend | rerender
+	ClipAt            float64  `json:"clip_at,omitempty"`
+	Seed              int      `json:"seed"`
+	Duration          float64  `json:"duration"`
+	BPM               float64  `json:"bpm,omitempty"`
+	KeyScale          string   `json:"keyscale,omitempty"`
+	TimeSignature     string   `json:"timesignature,omitempty"`
+	Language          string   `json:"language,omitempty"`
+	Sampler           string   `json:"sampler,omitempty"`
+	Hissyfilter       float64  `json:"hissyfilter,omitempty"`
+	ScoreSemitones    int      `json:"score_semitones,omitempty"`
+	ScoreOctaves      int      `json:"score_octaves,omitempty"`
+	ScoreBPM          float64  `json:"score_bpm,omitempty"`
+	ScoreSpeed        float64  `json:"score_speed,omitempty"`
+	ScoreChords       *bool    `json:"score_chords,omitempty"`
+	ScoreInstrumental bool     `json:"score_instrumental,omitempty"`
+	Status            string   `json:"status"` // queued | running | done | error
+	Stage             string   `json:"stage"`
+	Progress          int      `json:"progress"` // 0..100
+	StartedAt         string   `json:"started_at"`
+	ElapsedS          float64  `json:"elapsed_s"`
+	Logs              []string `json:"logs"`
+	Error             string   `json:"error,omitempty"`
+	TrackID           string   `json:"track_id,omitempty"`
+	started           time.Time
 }
 
 type Config struct {
@@ -189,6 +202,7 @@ func (s *Studio) ensureAceWorker() (*residentAce, error) {
 		workerScript,
 		"--backend", "pytorch",
 		"--lm-backend", s.cfg.AceLMBackend,
+		"--models", s.cfg.AceModels,
 		"--target", filepath.Join(s.cfg.AceModels, s.cfg.AceLMSubdir),
 		"--dit", filepath.Join(s.cfg.AceModels, "dit"),
 		"--decoder", filepath.Join(s.cfg.AceModels, "decoder"),
@@ -592,6 +606,16 @@ func (s *Studio) runJob(job *Job) {
 				s.failJob(job, "failed to start resident ACE worker: "+err.Error())
 				return
 			}
+			styleRefWav := ""
+			if job.StyleFrom != "" {
+				cand := filepath.Join(s.cfg.MusicDir, job.StyleFrom, "song.wav")
+				if _, err := os.Stat(cand); err == nil {
+					styleRefWav = cand
+				} else {
+					s.failJob(job, "style reference track not found: "+job.StyleFrom)
+					return
+				}
+			}
 			reqObj := map[string]any{
 				"out":      outDir,
 				"caption":  job.Style,
@@ -600,6 +624,46 @@ func (s *Studio) runJob(job *Job) {
 				"score":    scorePath,
 				"seed":     job.Seed,
 				"duration": job.Duration,
+			}
+			if job.BPM > 0 {
+				reqObj["bpm"] = job.BPM
+			}
+			if job.KeyScale != "" {
+				reqObj["keyscale"] = job.KeyScale
+			}
+			if job.TimeSignature != "" {
+				reqObj["timesignature"] = job.TimeSignature
+			}
+			if job.Language != "" {
+				reqObj["language"] = job.Language
+			}
+			if job.Sampler != "" {
+				reqObj["sampler"] = job.Sampler
+			}
+			if job.Hissyfilter > 0 {
+				reqObj["hissyfilter"] = job.Hissyfilter
+			}
+			if scorePath != "" {
+				if job.ScoreSemitones != 0 {
+					reqObj["score_semitones"] = job.ScoreSemitones
+				}
+				if job.ScoreOctaves != 0 {
+					reqObj["score_octaves"] = job.ScoreOctaves
+				}
+				if job.ScoreBPM > 0 {
+					reqObj["score_bpm"] = job.ScoreBPM
+				} else if job.ScoreSpeed > 0 && job.ScoreSpeed != 1.0 {
+					reqObj["score_speed"] = job.ScoreSpeed
+				}
+				if job.ScoreChords != nil && !*job.ScoreChords {
+					reqObj["score_chords"] = false
+				}
+				if job.ScoreInstrumental {
+					reqObj["score_instrumental"] = true
+				}
+			}
+			if styleRefWav != "" {
+				reqObj["style_ref_wav"] = styleRefWav
 			}
 			rb, _ := json.Marshal(reqObj)
 			if _, err := w.stdin.Write(append(rb, '\n')); err != nil {
@@ -1202,17 +1266,30 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 	case p == "/api/generate" && r.Method == http.MethodPost:
 		var req struct {
-			Title     string  `json:"title"`
-			Engine    string  `json:"engine"`
-			Style     string  `json:"style"`
-			Lyrics    string  `json:"lyrics"`
-			ABC       bool    `json:"abc"`
-			ScoreFrom string  `json:"score_from"`
-			ClipID    string  `json:"clip_id"`
-			ClipMode  string  `json:"clip_mode"`
-			ClipAt    float64 `json:"clip_at"`
-			Seed      int     `json:"seed"`
-			Duration  float64 `json:"duration"`
+			Title             string  `json:"title"`
+			Engine            string  `json:"engine"`
+			Style             string  `json:"style"`
+			Lyrics            string  `json:"lyrics"`
+			ABC               bool    `json:"abc"`
+			ScoreFrom         string  `json:"score_from"`
+			StyleFrom         string  `json:"style_from"`
+			ClipID            string  `json:"clip_id"`
+			ClipMode          string  `json:"clip_mode"`
+			ClipAt            float64 `json:"clip_at"`
+			Seed              int     `json:"seed"`
+			Duration          float64 `json:"duration"`
+			BPM               float64 `json:"bpm"`
+			KeyScale          string  `json:"keyscale"`
+			TimeSignature     string  `json:"timesignature"`
+			Language          string  `json:"language"`
+			Sampler           string  `json:"sampler"`
+			Hissyfilter       float64 `json:"hissyfilter"`
+			ScoreSemitones    int     `json:"score_semitones"`
+			ScoreOctaves      int     `json:"score_octaves"`
+			ScoreBPM          float64 `json:"score_bpm"`
+			ScoreSpeed        float64 `json:"score_speed"`
+			ScoreChords       *bool   `json:"score_chords"`
+			ScoreInstrumental bool    `json:"score_instrumental"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
@@ -1255,9 +1332,42 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "clip_at must be >= 0"})
 			return
 		}
+		if req.BPM < 0 || req.BPM > 300 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bpm must be between 0 (Auto) and 300"})
+			return
+		}
+		if req.Hissyfilter < 0 || req.Hissyfilter > 1 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "hissyfilter must be between 0 and 1"})
+			return
+		}
+		if req.ScoreSemitones < -12 || req.ScoreSemitones > 12 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "score_semitones must be between -12 and 12"})
+			return
+		}
+		if req.ScoreOctaves < -2 || req.ScoreOctaves > 2 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "score_octaves must be between -2 and 2"})
+			return
+		}
+		if req.ScoreBPM < 0 || req.ScoreBPM > 300 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "score_bpm must be between 0 and 300"})
+			return
+		}
+		if req.ScoreSpeed < 0 || (req.ScoreSpeed > 0 && (req.ScoreSpeed < 0.5 || req.ScoreSpeed > 2.0)) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "score_speed must be between 0.5 and 2.0"})
+			return
+		}
+		if req.Sampler != "" && req.Sampler != "euler" && req.Sampler != "ab3" && req.Sampler != "midpoint" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "sampler must be euler, ab3, or midpoint"})
+			return
+		}
 		req.ScoreFrom = strings.TrimSpace(req.ScoreFrom)
 		if req.ScoreFrom != "" && (strings.Contains(req.ScoreFrom, "..") || strings.ContainsAny(req.ScoreFrom, "/\\")) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid score_from"})
+			return
+		}
+		req.StyleFrom = strings.TrimSpace(req.StyleFrom)
+		if req.StyleFrom != "" && (strings.Contains(req.StyleFrom, "..") || strings.ContainsAny(req.StyleFrom, "/\\")) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid style_from"})
 			return
 		}
 		req.ClipID = strings.TrimSpace(req.ClipID)
@@ -1271,20 +1381,33 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var rb [4]byte
 		_, _ = rand.Read(rb[:])
 		job := &Job{
-			ID:        hex.EncodeToString(rb[:]),
-			Title:     strings.TrimSpace(req.Title),
-			Engine:    req.Engine,
-			Style:     req.Style,
-			Lyrics:    req.Lyrics,
-			ABC:       req.ABC,
-			ScoreFrom: req.ScoreFrom,
-			ClipID:    req.ClipID,
-			ClipMode:  strings.TrimSpace(req.ClipMode),
-			ClipAt:    req.ClipAt,
-			Seed:      req.Seed,
-			Duration:  req.Duration,
-			Status:    "queued",
-			Stage:     "Queued...",
+			ID:                hex.EncodeToString(rb[:]),
+			Title:             strings.TrimSpace(req.Title),
+			Engine:            req.Engine,
+			Style:             req.Style,
+			Lyrics:            req.Lyrics,
+			ABC:               req.ABC,
+			ScoreFrom:         req.ScoreFrom,
+			StyleFrom:         req.StyleFrom,
+			ClipID:            req.ClipID,
+			ClipMode:          strings.TrimSpace(req.ClipMode),
+			ClipAt:            req.ClipAt,
+			Seed:              req.Seed,
+			Duration:          req.Duration,
+			BPM:               req.BPM,
+			KeyScale:          strings.TrimSpace(req.KeyScale),
+			TimeSignature:     strings.TrimSpace(req.TimeSignature),
+			Language:          strings.TrimSpace(req.Language),
+			Sampler:           strings.TrimSpace(req.Sampler),
+			Hissyfilter:       req.Hissyfilter,
+			ScoreSemitones:    req.ScoreSemitones,
+			ScoreOctaves:      req.ScoreOctaves,
+			ScoreBPM:          req.ScoreBPM,
+			ScoreSpeed:        req.ScoreSpeed,
+			ScoreChords:       req.ScoreChords,
+			ScoreInstrumental: req.ScoreInstrumental,
+			Status:            "queued",
+			Stage:             "Queued...",
 		}
 		s.mu.Lock()
 		s.jobs = append([]*Job{job}, s.jobs...)
