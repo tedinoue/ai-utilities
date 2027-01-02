@@ -2,7 +2,7 @@
 //   1. ace_gemv_w4a16_g32_bf16   : High-occupancy 128-bit coalesced W4A16 group=32 GEMV for nanovllm LM
 //   2. ace_causal_conv1d_k4_bf16 : Native depthwise causal conv1d (k=4, optional SiLU) for DiT GDN layers
 //   3. ace_quant_rowwise_fp8     : Single-pass register-resident row-wise BF16->FP8 E4M3 quantizer
-//   4. ace_silu_mul_rowwise_fp8  : Fused SwiGLU + row-wise FP8 E4M3 quantize in one kernel for DiT MLPs
+//   4. ace_silu_mul_rowwise_fp8  : Fused SwiGLU + row-wise FP8 E4M3 quantize in ONE kernel for DiT MLP!
 
 #include <cuda_bf16.h>
 #include <cuda_fp8.h>
@@ -13,6 +13,14 @@
 #include <cstdio>
 
 static constexpr float FP8_MAX = 448.0f;
+
+__device__ __forceinline__ float safe_silu(float x) {
+    if (x >= 0.0f) {
+        return x / (1.0f + __expf(-x));
+    }
+    float e = __expf(x);
+    return x * (e / (1.0f + e));
+}
 
 // ============================================================================
 // 1. High-Occupancy W4A16 (group_size=32) GEMV for nanovllm Int4Linear
@@ -141,7 +149,7 @@ __global__ void k_causal_conv1d_k4(
 }
 
 // ============================================================================
-// 3. Single-Pass Row-Wise BF16 -> FP8 E4M3 Quantizer (1 block per row)
+// 3. Single-Pass Row-Wise BF16 -> FP8 E4M3 Quantizer (1 block per row!)
 //    Zero atomics, zero memset, high precision (eliminates cross-row outliers).
 //    in       : [M, K] bfloat16 (K multiple of 8)
 //    out_fp8  : [M, K] float8_e4m3fn
@@ -162,7 +170,7 @@ __global__ void k_quant_rowwise_bf16_to_fp8(
     const __nv_bfloat16* r_in = in + (size_t)row * K;
     __nv_fp8_e4m3* r_out = out_fp8 + (size_t)row * K;
 
-    // Fast path for K == 2048: 256 threads x 8 elements = single pass in registers
+    // Fast path for K == 2048: 256 threads x 8 elements = single pass in registers!
     if (K == 2048) {
         uint4 v = reinterpret_cast<const uint4*>(r_in)[tid];
         const __nv_bfloat16* p = reinterpret_cast<const __nv_bfloat16*>(&v);
@@ -236,9 +244,9 @@ __global__ void k_quant_rowwise_bf16_to_fp8(
 }
 
 // ============================================================================
-// 4. Fused SwiGLU + Row-Wise FP8 E4M3 Quantize for DiT MLP
-//    Reads gu[M, 2*I] BF16 -> directly writes act_fp8[M, I] + scales[M].
-//    Eliminates the intermediate BF16 [M, 6144] memory round-trip completely.
+// 4. Fused SwiGLU + Row-Wise FP8 E4M3 Quantize for DiT MLP!
+//    Reads gu[M, 2*I] BF16 -> directly writes act_fp8[M, I] + scales[M]!
+//    Eliminates intermediate BF16 [M, 6144] memory round-trip completely!
 // ============================================================================
 
 __global__ void k_silu_mul_rowwise_fp8(
@@ -289,9 +297,9 @@ __global__ void k_silu_mul_rowwise_fp8(
 
 // ============================================================================
 // 5. Split-K CUDA FlashDecoding for nanovllm Decode Attention (D == 256, BF16)
-//    - CUDA-Graph-capture safe: reads live *ctx_ptr on device.
+//    - CUDA-Graph-capture safe: reads live *ctx_ptr on device!
 //    - Spreads long KV contexts (up to 24K tokens) across num_splits x heads CTAs
-//      instead of nanovllm's serial 8-CTA Triton loop (5-7.4x faster at 4K-12K).
+//      instead of nanovllm's serial 8-CTA Triton loop!
 //    - 4 warps/block (128 threads), 128-bit uint4 coalesced K/V loads (8 bf16/lane).
 // ============================================================================
 
@@ -331,6 +339,7 @@ __global__ void k_decode_attn_splitk_d256_stage1(
     int gqa = heads / kv_heads;
     int kv_head = head / gqa;
 
+    // Load Q[head, 256] into registers (8 floats per lane via 128-bit uint4 load)
     uint4 q4 = reinterpret_cast<const uint4*>(q + (size_t)head * 256)[lane];
     const __nv_bfloat16* qp = reinterpret_cast<const __nv_bfloat16*>(&q4);
     float qv[8];
@@ -373,6 +382,7 @@ __global__ void k_decode_attn_splitk_d256_stage1(
         }
     }
 
+    // Merge the 4 warps in shared memory
     __shared__ float sm_o[4][256];
     __shared__ float sm_m[4];
     __shared__ float sm_l[4];
@@ -386,6 +396,7 @@ __global__ void k_decode_attn_splitk_d256_stage1(
     }
     __syncthreads();
 
+    // Combine across the 4 warps using all 128 threads (each handles 2 dims)
     float m_blk = -INFINITY;
     #pragma unroll
     for (int w = 0; w < 4; ++w) {
@@ -444,7 +455,293 @@ __global__ void k_decode_attn_splitk_d256_reduce(
     out[(size_t)head * 256 + d] = __float2bfloat16(l_tot > 0.0f ? (acc / l_tot) : 0.0f);
 }
 
+// ============================================================================
+// 6. Fused Zero-Centered RMSNorm (Qwen3_5RMSNorm): (x * rsqrt(mean(x^2)+eps)) * (1 + w)
+//    Collapses 10 PyTorch kernels + 3 FP32/BF16 copies into ONE single-pass kernel!
+// ============================================================================
+
+__global__ void k_rmsnorm_zc_d2048_bf16(
+    const __nv_bfloat16* __restrict__ x,
+    const __nv_bfloat16* __restrict__ w,
+    __nv_bfloat16* __restrict__ out,
+    int M, float eps)
+{
+    int row = blockIdx.x;
+    if (row >= M) return;
+    int tid = threadIdx.x;  // 256 threads x 8 = 2048
+    int warp_id = tid >> 5;
+    int lane = tid & 31;
+
+    uint4 xv = reinterpret_cast<const uint4*>(x + (size_t)row * 2048)[tid];
+    uint4 wv = reinterpret_cast<const uint4*>(w)[tid];
+    const __nv_bfloat16* xp = reinterpret_cast<const __nv_bfloat16*>(&xv);
+    const __nv_bfloat16* wp = reinterpret_cast<const __nv_bfloat16*>(&wv);
+
+    float vals[8];
+    float sum_sq = 0.0f;
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        float v = __bfloat162float(xp[j]);
+        vals[j] = v;
+        sum_sq = fmaf(v, v, sum_sq);
+    }
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1) {
+        sum_sq += __shfl_xor_sync(0xFFFFFFFFu, sum_sq, off);
+    }
+    __shared__ float sm[8];
+    if (lane == 0) sm[warp_id] = sum_sq;
+    __syncthreads();
+
+    float total = 0.0f;
+    #pragma unroll
+    for (int i = 0; i < 8; ++i) total += sm[i];
+    float inv_rms = rsqrtf(total * (1.0f / 2048.0f) + eps);
+
+    __nv_bfloat16 res[8];
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        float ww = 1.0f + __bfloat162float(wp[j]);
+        res[j] = __float2bfloat16(vals[j] * inv_rms * ww);
+    }
+    reinterpret_cast<uint4*>(out + (size_t)row * 2048)[tid] = *reinterpret_cast<const uint4*>(res);
+}
+
+__global__ void k_rmsnorm_zc_d256_bf16(
+    const __nv_bfloat16* __restrict__ x,
+    const __nv_bfloat16* __restrict__ w,
+    __nv_bfloat16* __restrict__ out,
+    int M, float eps)
+{
+    int tid = threadIdx.x;
+    int warp_id = tid >> 5;
+    int lane = tid & 31;
+    int row = blockIdx.x * 4 + warp_id;
+    if (row >= M) return;
+
+    uint4 xv = reinterpret_cast<const uint4*>(x + (size_t)row * 256)[lane];
+    uint4 wv = reinterpret_cast<const uint4*>(w)[lane];
+    const __nv_bfloat16* xp = reinterpret_cast<const __nv_bfloat16*>(&xv);
+    const __nv_bfloat16* wp = reinterpret_cast<const __nv_bfloat16*>(&wv);
+
+    float vals[8];
+    float sum_sq = 0.0f;
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        float v = __bfloat162float(xp[j]);
+        vals[j] = v;
+        sum_sq = fmaf(v, v, sum_sq);
+    }
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1) {
+        sum_sq += __shfl_xor_sync(0xFFFFFFFFu, sum_sq, off);
+    }
+    float inv_rms = rsqrtf(sum_sq * (1.0f / 256.0f) + eps);
+
+    __nv_bfloat16 res[8];
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        float ww = 1.0f + __bfloat162float(wp[j]);
+        res[j] = __float2bfloat16(vals[j] * inv_rms * ww);
+    }
+    reinterpret_cast<uint4*>(out + (size_t)row * 256)[lane] = *reinterpret_cast<const uint4*>(res);
+}
+
+__global__ void k_rmsnorm_zc_gen_bf16(
+    const __nv_bfloat16* __restrict__ x,
+    const __nv_bfloat16* __restrict__ w,
+    __nv_bfloat16* __restrict__ out,
+    int M, int D, float eps)
+{
+    int row = blockIdx.x;
+    if (row >= M) return;
+    int tid = threadIdx.x;
+    int warp_id = tid >> 5;
+    int lane = tid & 31;
+    const __nv_bfloat16* xr = x + (size_t)row * D;
+    __nv_bfloat16* orow = out + (size_t)row * D;
+
+    float sum_sq = 0.0f;
+    for (int i = tid; i < D; i += blockDim.x) {
+        float v = __bfloat162float(xr[i]);
+        sum_sq = fmaf(v, v, sum_sq);
+    }
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1) {
+        sum_sq += __shfl_xor_sync(0xFFFFFFFFu, sum_sq, off);
+    }
+    __shared__ float sm[8];
+    if (lane == 0) sm[warp_id] = sum_sq;
+    __syncthreads();
+    float total = 0.0f;
+    #pragma unroll
+    for (int i = 0; i < 8; ++i) total += sm[i];
+    float inv_rms = rsqrtf(total / (float)D + eps);
+
+    for (int i = tid; i < D; i += blockDim.x) {
+        float v = __bfloat162float(xr[i]) * inv_rms * (1.0f + __bfloat162float(w[i]));
+        orow[i] = __float2bfloat16(v);
+    }
+}
+
+// ============================================================================
+// 7. Fused Gated RMSNorm (Qwen3_5RMSNormGated): w * rmsnorm(x) * silu(gate)
+//    Fast path D == 128: 4 warps/block, 1 warp/row, ZERO shared memory!
+// ============================================================================
+
+__global__ void k_rmsnorm_gated_d128_bf16(
+    const __nv_bfloat16* __restrict__ x,
+    const __nv_bfloat16* __restrict__ gate,
+    const __nv_bfloat16* __restrict__ w,
+    __nv_bfloat16* __restrict__ out,
+    int M, float eps)
+{
+    int tid = threadIdx.x;
+    int warp_id = tid >> 5;
+    int lane = tid & 31;
+    int row = blockIdx.x * 4 + warp_id;
+    if (row >= M) return;
+
+    uint2 xv = reinterpret_cast<const uint2*>(x + (size_t)row * 128)[lane];
+    uint2 gv = reinterpret_cast<const uint2*>(gate + (size_t)row * 128)[lane];
+    uint2 wv = reinterpret_cast<const uint2*>(w)[lane];
+    const __nv_bfloat16* xp = reinterpret_cast<const __nv_bfloat16*>(&xv);
+    const __nv_bfloat16* gp = reinterpret_cast<const __nv_bfloat16*>(&gv);
+    const __nv_bfloat16* wp = reinterpret_cast<const __nv_bfloat16*>(&wv);
+
+    float vals[4];
+    float sum_sq = 0.0f;
+    #pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        float v = __bfloat162float(xp[j]);
+        vals[j] = v;
+        sum_sq = fmaf(v, v, sum_sq);
+    }
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1) {
+        sum_sq += __shfl_xor_sync(0xFFFFFFFFu, sum_sq, off);
+    }
+    float inv_rms = rsqrtf(sum_sq * (1.0f / 128.0f) + eps);
+
+    __nv_bfloat16 res[4];
+    #pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        float xn = __bfloat162float(__float2bfloat16(vals[j] * inv_rms));
+        float xw = __bfloat162float(wp[j]) * xn;
+        float sg = safe_silu(__bfloat162float(gp[j]));
+        res[j] = __float2bfloat16(xw * sg);
+    }
+    reinterpret_cast<uint2*>(out + (size_t)row * 128)[lane] = *reinterpret_cast<const uint2*>(res);
+}
+
+// ============================================================================
+// 8. Indexed Per-Row INT8 GEMV for nanovllm lm_head (2x less memory BW, zero stage copy!)
+//    x        : [K] bf16 (K multiple of 16, e.g. 2048)
+//    qweight  : [V_full, K] int8
+//    scale    : [V_full] float32 (per-row amax / 127.0)
+//    row_ids  : [N] int32 (optional subset indices; nullptr => 0..N-1)
+//    out      : [N] float32 (directly ready for sampler without .float() copy!)
+// ============================================================================
+
+template <bool HAS_IDX>
+__global__ void k_gemv_w8a16_idx_f32(
+    const __nv_bfloat16* __restrict__ x,
+    const int8_t* __restrict__ qweight,
+    const float* __restrict__ scale,
+    const int32_t* __restrict__ row_ids,
+    float* __restrict__ out,
+    int N, int K)
+{
+    extern __shared__ __nv_bfloat16 sx_bf16[];
+    int tid = threadIdx.x;
+    int k8 = K >> 3;
+    const uint4* x4 = reinterpret_cast<const uint4*>(x);
+    uint4* sx4 = reinterpret_cast<uint4*>(sx_bf16);
+    for (int i = tid; i < k8; i += blockDim.x) {
+        sx4[i] = __ldg(x4 + i);
+    }
+    __syncthreads();
+
+    int warp_id = tid >> 5;
+    int lane = tid & 31;
+    int row = blockIdx.x * 4 + warp_id;
+    if (row >= N) return;
+
+    int src_row = HAS_IDX ? __ldg(row_ids + row) : row;
+    int k16 = K >> 4;
+    const uint4* w_row = reinterpret_cast<const uint4*>(qweight + (size_t)src_row * K);
+    const __nv_bfloat162* sx2 = reinterpret_cast<const __nv_bfloat162*>(sx_bf16);
+
+    float acc = 0.0f;
+    for (int i = lane; i < k16; i += 32) {
+        uint4 pack = __ldg(w_row + i);
+        const int8_t* bp = reinterpret_cast<const int8_t*>(&pack);
+        const __nv_bfloat162* xp = sx2 + (i << 3);
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            float2 xf = __bfloat1622float2(xp[j]);
+            acc = fmaf((float)bp[2 * j], xf.x, acc);
+            acc = fmaf((float)bp[2 * j + 1], xf.y, acc);
+        }
+    }
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1) {
+        acc += __shfl_down_sync(0xFFFFFFFFu, acc, off);
+    }
+    if (lane == 0) {
+        out[row] = acc * __ldg(scale + src_row);
+    }
+}
+
 extern "C" {
+
+int ace_rmsnorm_zc_bf16(
+    const void* x, const void* w, void* out, int M, int D, float eps, void* stream_ptr)
+{
+    cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
+    if (D == 2048) {
+        k_rmsnorm_zc_d2048_bf16<<<M, 256, 0, stream>>>(
+            (const __nv_bfloat16*)x, (const __nv_bfloat16*)w, (__nv_bfloat16*)out, M, eps);
+    } else if (D == 256) {
+        int grid = (M + 3) / 4;
+        k_rmsnorm_zc_d256_bf16<<<grid, 128, 0, stream>>>(
+            (const __nv_bfloat16*)x, (const __nv_bfloat16*)w, (__nv_bfloat16*)out, M, eps);
+    } else {
+        k_rmsnorm_zc_gen_bf16<<<M, 256, 0, stream>>>(
+            (const __nv_bfloat16*)x, (const __nv_bfloat16*)w, (__nv_bfloat16*)out, M, D, eps);
+    }
+    return 0;
+}
+
+int ace_rmsnorm_gated_d128_bf16(
+    const void* x, const void* gate, const void* w, void* out, int M, float eps, void* stream_ptr)
+{
+    cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
+    int grid = (M + 3) / 4;
+    k_rmsnorm_gated_d128_bf16<<<grid, 128, 0, stream>>>(
+        (const __nv_bfloat16*)x, (const __nv_bfloat16*)gate, (const __nv_bfloat16*)w,
+        (__nv_bfloat16*)out, M, eps);
+    return 0;
+}
+
+int ace_gemv_w8a16_idx_f32(
+    const void* x, const void* qweight, const void* scale, const void* row_ids,
+    void* out, int N, int K, void* stream_ptr)
+{
+    cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
+    int grid = (N + 3) / 4;
+    size_t smem = (size_t)K * sizeof(__nv_bfloat16);
+    if (row_ids != nullptr) {
+        k_gemv_w8a16_idx_f32<true><<<grid, 128, smem, stream>>>(
+            (const __nv_bfloat16*)x, (const int8_t*)qweight, (const float*)scale,
+            (const int32_t*)row_ids, (float*)out, N, K);
+    } else {
+        k_gemv_w8a16_idx_f32<false><<<grid, 128, smem, stream>>>(
+            (const __nv_bfloat16*)x, (const int8_t*)qweight, (const float*)scale,
+            nullptr, (float*)out, N, K);
+    }
+    return 0;
+}
 
 int ace_decode_attn_splitk_d256_bf16(
     const void* q, const void* k, const void* v, const void* ctx_ptr,

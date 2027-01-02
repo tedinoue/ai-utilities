@@ -1,4 +1,4 @@
-"""Zero-touch auto-hook for ACE-Turbo into ACE Music v1 Flash child worker processes.
+"""Zero-touch auto-hook for ACE-Turbo (v2) into ACE Music v1 Flash child worker processes.
 
 Activated only when ACE_TURBO=1 is set and this directory is on PYTHONPATH.
 Leaves upstream ACE Music v1 Flash untouched on disk.
@@ -10,7 +10,15 @@ if os.environ.get("ACE_TURBO") == "1":
     import sys
 
     _orig_import = builtins.__import__
-    _done = {"dit": False, "lm": False, "lm_attn": False, "lm_pause": False, "qwen": False}
+    _done = {
+        "dit": False,
+        "lm": False,
+        "lm_attn": False,
+        "lm_head": False,
+        "lm_pause": False,
+        "pipeline": False,
+        "qwen": False,
+    }
 
     def _hooked_import(name, globals=None, locals=None, fromlist=(), level=0):
         mod = _orig_import(name, globals, locals, fromlist, level)
@@ -37,9 +45,13 @@ if os.environ.get("ACE_TURBO") == "1":
                     def turbo_init(self, *args, **kwargs):
                         orig_init(self, *args, **kwargs)
                         if getattr(self.device, "type", "") == "cuda":
-                            n_mlp = ace_turbo.patch_dit_mlp_fp8(self)
+                            full_fp8 = os.environ.get("ACE_TURBO_FULL_FP8", "1") != "0"
+                            n_lin, n_mlp, n_norm, use_cg = ace_turbo.patch_dit_turbo(
+                                self, full_fp8=full_fp8, cuda_graph=True
+                            )
                             print(
-                                f"[ace-turbo] CUDA active: causal_conv1d_k4 + {n_mlp} FP8 SwiGLU MLPs",
+                                f"[ace-turbo] CUDA v2 active: causal_conv1d_k4 + {n_norm} fused RMSNorms "
+                                f"+ {n_lin} FP8 attn/gdn + {n_mlp} FP8 SwiGLU MLPs + CUDAGraph={use_cg}",
                                 file=sys.stderr,
                                 flush=True,
                             )
@@ -80,6 +92,17 @@ if os.environ.get("ACE_TURBO") == "1":
                 except Exception as e:
                     print(f"[ace-turbo] LM decode_attention patch skipped: {e}", file=sys.stderr, flush=True)
 
+        if not _done["lm_head"] and "acemusic.backend.pytorch.nanovllm.runner" in sys.modules:
+            r_mod = sys.modules["acemusic.backend.pytorch.nanovllm.runner"]
+            if hasattr(r_mod, "NanoVLLMRunner"):
+                _done["lm_head"] = True
+                try:
+                    import ace_turbo
+
+                    ace_turbo.patch_nanovllm_int8_head()
+                except Exception as e:
+                    print(f"[ace-turbo] LM INT8 head patch skipped: {e}", file=sys.stderr, flush=True)
+
         if not _done["lm_pause"] and "acemusic.lm.stages" in sys.modules:
             st_mod = sys.modules["acemusic.lm.stages"]
             if hasattr(st_mod, "serve"):
@@ -90,6 +113,17 @@ if os.environ.get("ACE_TURBO") == "1":
                     ace_turbo.patch_nanovllm_pause()
                 except Exception as e:
                     print(f"[ace-turbo] LM pause patch skipped: {e}", file=sys.stderr, flush=True)
+
+        if not _done["pipeline"] and "acemusic.pipeline" in sys.modules:
+            p_mod = sys.modules["acemusic.pipeline"]
+            if hasattr(p_mod, "Pipeline"):
+                _done["pipeline"] = True
+                try:
+                    import ace_turbo
+
+                    ace_turbo.patch_pipeline_pause_lm()
+                except Exception as e:
+                    print(f"[ace-turbo] Pipeline pause_lm patch skipped: {e}", file=sys.stderr, flush=True)
 
         return mod
 

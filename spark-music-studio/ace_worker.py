@@ -17,22 +17,39 @@ import sys
 import tempfile
 from pathlib import Path
 
-# Single-GPU NVIDIA anti-thrash: pause LM decode during DiT window synthesis
-# so concurrent CUDA contexts do not contend (3-5x real-world speedup).
-os.environ.setdefault("ACEMUSIC_LOW_VRAM", "1")
-
 # Auto-enable sibling ../ace-turbo (or ACE_TURBO_DIR) if libace_turbo.so is built.
+_has_turbo = False
 if os.environ.get("ACE_TURBO", "").lower() not in ("0", "false", "off"):
     _turbo_dir = Path(
         os.environ.get("ACE_TURBO_DIR")
         or (Path(__file__).resolve().parent.parent / "ace-turbo")
     )
     if (_turbo_dir / "libace_turbo.so").is_file():
+        _has_turbo = True
         os.environ.setdefault("ACE_TURBO", "1")
         _td = str(_turbo_dir)
         _pp = os.environ.get("PYTHONPATH", "")
         if _td not in _pp.split(os.pathsep):
             os.environ["PYTHONPATH"] = f"{_td}{os.pathsep}{_pp}" if _pp else _td
+
+# Single-GPU NVIDIA anti-thrash & residency policy:
+# On high-VRAM GPUs (>=16 GiB), keep DiT + Decoder GPU-resident (avoiding 28x/song
+# weight parking & 4 GiB allocator caps and enabling DiT CUDA Graphs) while still
+# parking the one-shot 2.8 GiB text encoders and pausing the LM during DiT windows.
+if "ACEMUSIC_LOW_VRAM" not in os.environ:
+    _high_vram = False
+    try:
+        import torch as _torch
+        if _torch.cuda.is_available():
+            _high_vram = _torch.cuda.get_device_properties(0).total_memory >= 16 * (1024 ** 3)
+    except Exception:
+        pass
+    if _high_vram and _has_turbo:
+        os.environ["ACEMUSIC_LOW_VRAM"] = "0"
+        os.environ.setdefault("ACEMUSIC_PARK_ENCODERS", "1")
+        os.environ.setdefault("ACE_TURBO_PAUSE_LM", "1")
+    else:
+        os.environ["ACEMUSIC_LOW_VRAM"] = "1"
 
 import numpy as np
 
@@ -233,6 +250,8 @@ def main():
     log_dir = Path(tempfile.mkdtemp(prefix="ace_worker_logs_"))
     print("Loading ACE Music v1 Flash into GPU memory...", file=sys.stderr, flush=True)
     pipeline = Pipeline(worker_commands(args), log_dir, staged=args.staged, quiet=args.quiet)
+    if os.environ.get("ACE_TURBO_PAUSE_LM") == "1":
+        pipeline.pause_lm = True
     print("ACE_WORKER_READY", file=sys.stderr, flush=True)
 
     try:
